@@ -1,0 +1,31 @@
+# Go
+/build/bin/
+*.exe
+*.test
+*.out
+coverage.out
+coverage.html
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+
+# Wails
+frontend/wailsjs/
+# wails 本地生成的 package.json 指纹，每台机器不同，不入库
+frontend/package.json.md5
+
+# IDE
+.vscode/
+.idea/
+.DS_Store
+
+# Logs
+*.log
+
+# Local data
+.gopaste/
+
+# Temp
+/tmp/
+.tmp/

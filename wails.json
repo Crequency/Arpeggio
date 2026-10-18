@@ -1,0 +1,21 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "Arpeggio",
+  "outputfilename": "Arpeggio",
+  "frontend:install": "npm install",
+  "frontend:build": "npm run build",
+  "frontend:dev:watcher": "npm run dev",
+  "frontend:dev:serverUrl": "auto",
+  "author": {
+    "name": "larkwins",
+    "email": "larkwins@qq.com"
+  },
+  "info": {
+    "companyName": "larkwins",
+    "productName": "Arpeggio",
+    "productVersion": "0.7.0",
+    "copyright": "Copyright © 2026 larkwins",
+    "comments": "跨平台剪切板管理工具",
+    "website": "https://gopaste.wetools.cc/"
+  }
+}
