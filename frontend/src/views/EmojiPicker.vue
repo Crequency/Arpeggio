@@ -82,7 +82,7 @@ interface VRow {
 const ROW_HEIGHT = 36
 const HEADER_HEIGHT = 28
 const EMOJI_SIZE = 36
-const SCROLL_WINDOW_PADDING = 20 // px - .ep-scroll-window left+right padding
+const SCROLL_WINDOW_PADDING = 20 // px - scroll window horizontal padding (px-2.5 on the template)
 
 // Dynamic columns based on available width
 const containerWidth = ref(0)
@@ -1179,9 +1179,9 @@ defineExpose({ cycleCategory })
     <!-- Emoji virtual scroll area -->
     <div class="ep-scroll" ref="scrollRef" @scroll="onScroll"
          @pointerleave="hideTip">
-      <div class="ep-scroll-spacer" :style="{ height: totalHeight + 'px' }">
+      <div class="relative w-full" :style="{ height: totalHeight + 'px' }">
         <div
-          class="ep-scroll-window"
+          class="absolute inset-x-0 top-0 px-2.5"
           :style="{ top: visibleSlice.offsetY + 'px' }"
         >
           <template v-for="row in renderedRows" :key="row.type === 'header' ? 'h:' + row.catId : 'r:' + row.catId + ':' + (row.emojis![0]?.id || '')">
@@ -1218,7 +1218,7 @@ defineExpose({ cycleCategory })
       </div>
       <!-- No results -->
       <div v-if="virtualRows.length === 0 && searchQuery" class="ep-no-results">
-        <span class="ep-no-results-emoji">😢</span>
+        <span class="text-4xl">😢</span>
         <span>{{ tt('noResults') }}</span>
       </div>
     </div>
@@ -1268,424 +1268,186 @@ defineExpose({ cycleCategory })
       </div>
     </Teleport>
   </div>
-  <div v-else class="ep-loading">
+  <div v-else class="flex h-full w-full items-center justify-center">
     <span class="ep-spinner"></span>
   </div>
 </template>
 
 <style scoped>
-/* ─── Root container ─────────────────────────────────────── */
+/* ==========================================================================
+   Arpeggio · Emoji 面板
+   设计语言：音乐意象（琶音）。emoji 面板以内容为主，装饰最少 ——
+   只用表面层次（surface / line）与圆角区分区域，不叠加任何纹理
+   （五线谱暗纹已在 style.css 的 body::before 实现）。
+   颜色 / 圆角 / 字号 / 动效一律取自 tailwind.config.js 的 token。
+
+   工具链约束：SFC 的 <style> 块内没有 @tailwind 指令，Tailwind 3.4 的
+   normalizeTailwindDirectives 会对孤立的 @layer 直接抛错
+   （"`@layer components` is used but no matching `@tailwind components`
+   directive is present."），因此组件专属样式写成「普通规则 + @apply」，
+   不包 @layer components。伪元素、父子联动、滚动条与 sprite 图层这类
+   @apply 表达不了的声明保留原生 CSS，但颜色仍只引用 token 变量。
+   ========================================================================== */
+
+/* ─── 根容器：撑满视图、裁剪溢出，并作为返回顶部按钮的定位锚点 ─── */
 .ep-root {
-  display: flex;
-  flex-direction: column;
-  width: 100%;
-  height: 100%;
-  overflow: hidden;
-  /* Anchor for the absolute-positioned .ep-back-top button so it stays
-     inside the picker viewport regardless of where this view is mounted
-     in the outer app shell. */
-  position: relative;
+  @apply relative flex h-full w-full flex-col overflow-hidden;
 }
 
-/* ─── Back-to-top floating button ────────────────────────────
-   History of iterations (kept for context — please don't re-do them):
-   1. absolute inside .ep-root @ right:18 bottom:16
-      → fine when the last row was full, but if a category ended on a
-        partial row the button looked like it sat in dead space to the
-        right of (not on top of) emoji content.
-   2. fixed to viewport @ right:20 bottom:40 (matched App.vue .back-top)
-      → looked aligned at narrow widths, but as the window grew wider,
-        emojisPerRow = floor((containerWidth - 20) / 36) leaves up to
-        ~35 px of slack to the right of the last column. The button,
-        anchored 20 px from the *window* edge, drifted into that slack
-        band — visually disconnected from the emoji grid again.
-   3. (current) absolute inside .ep-root @ right:18 bottom:16
-      → this is the original layout, brought back deliberately. The
-        button hovers at the picker's right-inside edge, just left of
-        the 12 px scrollbar (18 = 12 scrollbar + 6 visual gap), so it
-        sits directly above the emoji grid no matter how the window is
-        resized. The "partial last row" concern from iteration 1 is
-        a non-issue: the button is always visually inside the picker
-        viewport on top of *something*, and if the last visible row is
-        partial, that's fine — it's still hovering over the scroll
-        viewport, not stranded outside it.
-   Note: .ep-root sets `position: relative` to anchor this absolute. */
+/* ─── 返回顶部按钮 ───────────────────────────────────────────
+   绝对定位在 .ep-root 内（right 18px = 12px 滚动条 + 6px 视觉间隙），
+   让它始终悬在 emoji 网格上方，而不是随窗口宽度漂移。
+   浮层用 shadow-panel + rounded-pill。 */
 .ep-back-top {
-  position: absolute;
-  right: 18px;
-  bottom: 16px;
-  width: 36px;
-  height: 36px;
-  border-radius: 50%;
-  background: var(--border);
-  border: 1px solid var(--border);
-  color: var(--text);
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
-  transition: all 0.2s;
-  z-index: 50;
+  @apply absolute bottom-4 right-4.5 z-50 flex h-9 w-9 cursor-pointer
+         items-center justify-center rounded-pill border border-line
+         bg-surface-active text-ink shadow-panel transition-colors duration-fast;
 }
 .ep-back-top:hover {
-  background: var(--accent);
-  border-color: #3b82f6;
+  @apply border-accent bg-accent;
 }
+.ep-back-top:focus-visible {
+  @apply outline-none ring-2 ring-accent ring-offset-1 ring-offset-surface;
+}
+
+/* Vue <Transition name="ep-fade">：类名由 name 决定，名字不能改，只重写内容 */
 .ep-fade-enter-active,
 .ep-fade-leave-active {
-  transition: opacity 0.2s;
+  @apply transition-opacity duration-base;
 }
 .ep-fade-enter-from,
 .ep-fade-leave-to {
-  opacity: 0;
+  @apply opacity-0;
 }
 
-/* ─── Navigation bar ─────────────────────────────────────── */
+/* ─── 分类导航 ───────────────────────────────────────────────
+   导航是「工具条」而不是内容，所以激活态用主强调色而非音级色标：
+   音级色只出现在内容类型标识处（DESIGN.md §1）。 */
 .ep-nav {
-  display: flex;
-  align-items: center;
-  padding: 0 8px;
-  height: 40px;
-  flex-shrink: 0;
-  border-bottom: 1px solid var(--border);
+  @apply flex h-10 shrink-0 items-center border-b border-line px-2;
 }
-
 .ep-nav button {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 100%;
-  background: none;
-  border: none;
-  padding: 0;
-  cursor: pointer;
-  position: relative;
+  @apply relative flex h-full flex-1 cursor-pointer items-center justify-center
+         border-none bg-transparent p-0;
 }
-
+.ep-nav button:focus-visible {
+  @apply outline-none ring-2 ring-inset ring-accent;
+}
 .ep-nav-icon {
-  font-size: 18px;
-  line-height: 1;
-  opacity: 0.5;
+  @apply text-lg leading-none opacity-50 transition-opacity duration-fast;
 }
-
 .ep-nav button:hover .ep-nav-icon {
-  opacity: 0.8;
+  @apply opacity-80;
 }
-
 .ep-nav button.active .ep-nav-icon {
-  opacity: 1;
+  @apply opacity-100;
 }
-
+/* 激活态「谱线」：贴着导航下沿的一小段强调线 */
 .ep-nav button.active::after {
+  @apply absolute bottom-0 left-1/4 right-1/4 h-[3px] rounded-t-pill bg-accent;
   content: '';
-  position: absolute;
-  bottom: 0;
-  left: 25%;
-  right: 25%;
-  height: 3px;
-  background: var(--accent);
-  border-radius: 3px 3px 0 0;
 }
 
-/* ─── Skin tone picker ───────────────────────────────────────
-   The tone button is a wrapper (not a raw .ep-nav button) so the
-   `.ep-nav button { flex: 1 }` rule doesn't stretch it across a whole
-   slot. Wrapper is flex: 0 0 auto, with a subtle left divider that
-   separates the tool from category buttons. The flyout is absolute-
-   positioned below, anchored to the wrapper. */
+/* ─── 肤色选择器 ─────────────────────────────────────────────
+   .ep-tone-wrap / .ep-tone-popup 两个类名被 onDocMouseDown 的 closest()
+   用于「点击外部关闭」，**名字不可改**。
+   开关是工具而非分类，因此用 .ep-tone-wrap 包一层（flex-none），
+   避免被 .ep-nav button 的 flex-1 拉满一格；左侧细分隔线由 ::before 画。 */
 .ep-tone-wrap {
-  position: relative;
-  flex: 0 0 auto;
-  height: 100%;
-  display: flex;
-  align-items: center;
-  padding: 0 6px 0 10px;
-  margin-left: 4px;
+  @apply relative ml-1 flex h-full flex-none items-center py-0 pl-2.5 pr-1.5;
 }
 .ep-tone-wrap::before {
+  @apply absolute bottom-2 left-0 top-2 w-px bg-line;
   content: '';
-  position: absolute;
-  left: 0;
-  top: 8px;
-  bottom: 8px;
-  width: 1px;
-  background: var(--border);
 }
 .ep-tone-wrap .ep-tone-btn {
-  /* Override `.ep-nav button { flex: 1 }` - the tone button must stay
-     a compact circular control, not stretch like category buttons. */
-  flex: 0 0 auto;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border-radius: 50%;
-  background: none;
-  border: 1px solid var(--border);
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  transition: border-color .12s;
+  @apply inline-flex h-6 w-6 flex-none cursor-pointer items-center justify-center
+         rounded-pill border border-line bg-transparent p-0
+         transition-colors duration-fast;
 }
 .ep-tone-wrap .ep-tone-btn:hover {
-  border-color: var(--accent);
+  @apply border-accent;
 }
+.ep-tone-wrap .ep-tone-btn:focus-visible {
+  @apply outline-none ring-2 ring-accent ring-offset-1 ring-offset-surface;
+}
+/* 当前肤色圆点：底色由模板内联 style 给出（是真实肤色数据，不是设计 token），
+   这里只负责形状与内描边 */
 .ep-tone-dot {
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  display: block;
-  box-shadow: inset 0 0 0 1px rgba(0,0,0,0.08);
-}
-/* NOTE: .ep-tone-popup styles live in the non-scoped <style> block below.
-   The popup is teleported to <body> and Vue's scoped attribute selectors
-   don't propagate to teleported content reliably. Keeping popup styles
-   global is simpler than chasing :deep() quirks. */
-.ep-tone-choice.active {
-  border-color: var(--accent);
+  @apply block h-3.5 w-3.5 rounded-pill ring-1 ring-inset ring-line;
 }
 
-/* ─── Search bar ─────────────────────────────────────────── */
-.ep-search-wrap {
-  padding: 8px 10px;
-  flex-shrink: 0;
-}
-
-.ep-search-box {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 0 10px;
-  height: 34px;
-}
-
-.ep-search-box:focus-within {
-  border-color: var(--accent);
-}
-
-.ep-search-icon {
-  color: var(--text-muted);
-  flex-shrink: 0;
-  width: 16px;
-  height: 16px;
-}
-
-.ep-search-box input {
-  flex: 1;
-  background: transparent;
-  border: none;
-  outline: none;
-  color: var(--text);
-  font-size: 13px;
-  line-height: 34px;
-  padding: 0;
-}
-
-.ep-search-box input::placeholder {
-  color: var(--text-muted);
-}
-
-.ep-search-clear {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  background: var(--text-muted);
-  border: none;
-  border-radius: 50%;
-  cursor: pointer;
-  color: var(--bg-elevated);
-  padding: 0;
-  opacity: 0.7;
-}
-.ep-search-clear:hover {
-  opacity: 1;
-}
-
-/* ─── Scroll area (virtual) ──────────────────────────────── */
+/* ─── 虚拟滚动区 ─────────────────────────────────────────────
+   滚动条是 -webkit- 伪元素，@apply 无法表达，保留原生声明，
+   颜色仍取 token（bg-line / bg-ink-muted）。 */
 .ep-scroll {
-  flex: 1;
-  overflow-y: auto;
-  overflow-x: hidden;
-  position: relative;
+  @apply relative flex-1 overflow-x-hidden overflow-y-auto;
 }
-
 .ep-scroll::-webkit-scrollbar {
-  /* Bumped from 6px → 12px: 6px was technically draggable but practically
-     impossible to grab without precision aiming. 12px aligns with the
-     "comfortable but not chunky" tier used by VSCode / GitHub / most
-     modern desktop UIs. */
+  /* 12px 命中区；靠 background-clip + 透明内边距把可见滑块收到 ~6px，
+     既好抓，看起来仍然纤细。 */
   width: 12px;
 }
 .ep-scroll::-webkit-scrollbar-track {
   background: transparent;
 }
 .ep-scroll::-webkit-scrollbar-thumb {
-  background: var(--border);
-  /* Use a transparent inner border + background-clip to inset the visible
-     thumb inside the 12px track. Result: 12px hit-area but the colored
-     pill is ~6px wide, so the bar still looks slim while being twice as
-     easy to grab. On hover we shrink the inset to make the thumb feel
-     "thicker" as a subtle affordance. */
+  @apply rounded-pill border-[3px] border-transparent bg-line;
   background-clip: padding-box;
-  border: 3px solid transparent;
-  border-radius: 6px;
 }
 .ep-scroll::-webkit-scrollbar-thumb:hover {
-  background: var(--text-muted);
+  @apply border-2 border-transparent bg-ink-muted;
   background-clip: padding-box;
-  border: 2px solid transparent;
 }
+/* .ep-scroll-spacer / .ep-scroll-window 是纯布局（虚拟滚动的占位与滑动
+   窗口），已改为模板上的 utility：relative w-full 与
+   absolute inset-x-0 top-0 px-2.5。 */
 
-.ep-scroll-spacer {
-  position: relative;
-  width: 100%;
-}
-
-.ep-scroll-window {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  padding: 0 10px;
-}
-
-/* ─── Category header ────────────────────────────────────── */
+/* ─── 分类标题 ─────────────────────────────────────────────── */
 .emoji-cat-header {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-secondary);
-  padding: 10px 4px 6px;
-  display: flex;
-  align-items: center;
-  line-height: 1;
+  @apply flex items-center px-1 pb-1.5 pt-2.5 text-sm font-medium leading-none
+         text-ink-secondary;
 }
 
-/* ─── Emoji row ──────────────────────────────────────────── */
+/* ─── Emoji 行 ───────────────────────────────────────────────
+   单元格 36px、字形 28px，四周 4px 空白就是相邻字形之间的呼吸间隙。
+   contain 让浏览器把每行当作独立渲染单元，减少虚拟滚动的重排。 */
 .ep-emoji-row {
-  display: flex;
-  align-items: center;
-  /* Default = partial (last) row of a category: pack tight to the left.
-     Stretching e.g. 8 emojis across the full width would leave huge ugly
-     gaps (see "flowers/leaves" tail row). Full rows override this below. */
-  justify-content: flex-start;
+  @apply flex items-center justify-start;
   contain: layout paint style;
 }
-
-/* Full rows fill the entire row width by distributing slack between cells.
-   Why: emojisPerRow = floor((containerWidth - 20) / 36) leaves up to ~35 px
-   of slack at the right edge. With flex-start, that slack manifested as a
-   visible gap between the rightmost emoji column and the scrollbar — which
-   made the floating .ep-back-top button (anchored to the picker viewport's
-   right edge) look "detached" from the emoji grid as the window resized.
-   With space-between, the slack is silently absorbed into inter-cell
-   spacing (a fraction of a pixel per gap, imperceptible), the rightmost
-   column hugs the right edge like the main clipboard list does, and
-   .ep-back-top sits cleanly on top of the last column at any width. */
-/* Full row: same flex-start as partial rows. We deliberately do NOT use
-   `space-between` here anymore. Earlier iterations did, to absorb the
-   right-edge slack (containerWidth - emojisPerRow * EMOJI_SIZE, up to
-   ~EMOJI_SIZE-1 px) into invisibly-distributed inter-cell spacing so the
-   rightmost column hugged the scrollbar. The cost was a real, perceivable
-   gap between every cell — exactly what we wanted to eliminate to match
-   the dense reference layout. With cells now at 24 px and flex-start the
-   gap is a hard 0 px between siblings; the residual slack lives as a
-   single quiet stripe at the right edge of the row, which is fine — it's
-   smaller than one cell and the floating .ep-back-top button still reads
-   as anchored to the picker viewport (right: 18px) rather than to the
-   emoji column. */
+/* 整除的整行：与不满行一样左对齐。这里刻意不用 space-between ——
+   那会把右侧余量摊进每个格子之间，破坏密排观感。 */
 .ep-emoji-row--full {
-  justify-content: flex-start;
+  @apply justify-start;
 }
 
+/* ─── Emoji 单元格 ───────────────────────────────────────────
+   注意：不要给单元格加 border-radius: 50% —— 方形 / 菱形 / 旗帜等
+   sprite 本来就画满格子，圆角会把它们的四个角切掉。hover 圆盘改用
+   radial-gradient 作为独立背景层绘制（见下面的 :hover 规则）。
+   也不要加 will-change / contain：视口内可能有 150+ 个格子，
+   逐个提升为合成层会让 WebView2 严重卡顿。 */
 .ep-emoji-btn {
-  display: inline-block;
-  /* 36 px cell ≫ 28 px glyph — the 4 px ring of empty space on each
-     side IS the inter-cell breathing room. Cells themselves still butt
-     up flush (flex-start, no flex gap), so the visible separation
-     between adjacent emoji is exactly 2 × 4 = 8 px. Box-sizing:
-     border-box so the padding doesn't push width past 36. */
-  width: 36px;
-  height: 36px;
-  padding: 4px;
-  box-sizing: border-box;
-  /* IMPORTANT: do NOT round the cell with `border-radius: 50%`. The
-     fluent sprites for square shapes (white/black squares, diamonds,
-     flags, …) are intentionally drawn as full rectangular glyphs that
-     extend to the cell edges; rounding the cell visually clips their
-     four corners and makes them look "trimmed". The hover disc is
-     instead painted via a radial-gradient on the background-color
-     layer (see :hover rule below), which gives us a circular hover
-     affordance without imposing any clipping on the sprite itself.
-     Position relative is needed because the hover disc is layered via
-     additional background, and we want the cell to establish its own
-     stacking context for any future overlays. */
-  position: relative;
-  font-size: 18px;
-  line-height: 28px;
-  text-align: center;
-  cursor: pointer;
-  user-select: none;
+  @apply relative inline-block h-9 w-9 cursor-pointer select-none p-1 text-center
+         text-lg leading-7;
   font-family: 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', sans-serif;
-  /* NOTE: do NOT add `will-change` or `contain` here. With ~150 emoji spans in
-     the viewport, those would promote each span to its own compositor layer
-     (150+ layers) and cause severe jank on Windows Chromium/WebView2. */
 }
 
-/* Sprite-rendered variant: after the spritesheet is ready we swap every cell
-   from a text glyph to a bitmap blit. This bypasses the expensive DirectWrite
-   color-emoji raster path, which was the true bottleneck of tab-switch jank
-   (GPU/raster pipeline was saturated on every tile invalidation).
-
-   `background-origin: content-box` makes the 28×28 sprite tile align to the
-   cell's content-box (28×28 after 4 px padding), centering the glyph inside
-   the 36×36 cell. `background-clip: content-box` clips the sprite to that
-   inner box so neighbor sprite cells don't bleed into the 4 px padding ring
-   even though `background-size` is much bigger than the cell. The hover
-   disc is painted on a separate background layer (radial-gradient) — see
-   :hover rule below — so the sprite stays unclipped at all times. */
+/* sprite 位图路径：cellStyle() 给出 --ep-sprite 与内联 background-image。
+   background-origin / clip 收进 content-box（28×28），
+   让 28px 字形精确定格在 36px 单元格中央，且不溢出到 4px 空白环。 */
 .ep-emoji-btn.ep-emoji-sprite {
-  background-repeat: no-repeat;
+  @apply bg-no-repeat text-[0px] text-transparent;
   background-origin: content-box;
   background-clip: content-box;
-  /* Let the GPU compositor smoothly downscale the HiDPR sprite back to CSS px. */
   image-rendering: auto;
-  /* Hide any residual text (font-size 0 to be safe even though v-text is ''). */
-  font-size: 0;
-  color: transparent;
 }
 
-/* Hover state: paint a soft gray *disc* behind the emoji using a radial-
-   gradient as a second background layer. We can't reuse `border-radius:
-   50%` for this because that would clip the sprite itself — and the
-   fluent sprite includes square / rectangular glyphs (white/black
-   squares, diamonds, flags) that must keep their corners intact (see
-   user feedback "表情图片不要圆角处理啊，本来是方形的，现在看起来像是
-   四个角裁剪了似的").
-
-   Two-layer approach:
-     - layer 1 (top, listed first): the sprite, sourced from the
-       `--ep-sprite` custom property that cellStyle() sets in the inline
-       style. Clipped to content-box (28×28) so neighbors don't bleed.
-     - layer 2 (bottom): a radial-gradient drawing an opaque circle of
-       `var(--bg-hover)` out to ~47% of the cell (≈ 17 px radius from
-       the 36 px cell's center → ~34 px diameter disc with a 1 px
-       hairline of breathing room before the cell edge). Clipped to
-       border-box (full 36 × 36). Transparent beyond the disc so square
-       sprite glyphs remain unclipped at the cell's actual corners.
-
-   We use `!important` on this rule because the inline-style
-   `background-image: url(...)` set by cellStyle() would otherwise win
-   the cascade — and we explicitly want the stylesheet to compose a
-   two-layer list at hover time using the `--ep-sprite` token. The
-   `background-clip` / `background-origin` values are matched 1:1 to
-   the layer order: sprite → content-box, disc → border-box. */
+/* hover 圆盘：两层背景列表
+     上层 = sprite（content-box 裁剪，保持方角）
+     下层 = 不透明圆盘（border-box，半径 ~47% ≈ 17px）
+   必须 !important：cellStyle() 的内联 background-image 否则会赢过样式表。 */
 .ep-emoji-btn.ep-emoji-sprite:hover {
   background-image:
     var(--ep-sprite),
@@ -1693,50 +1455,28 @@ defineExpose({ cycleCategory })
   background-clip: content-box, border-box !important;
   background-origin: content-box, border-box !important;
 }
-/* Non-sprite (text glyph) fallback: just a flat disc since there's no
-   sprite layer to preserve. Same gradient technique, no clipping. */
+/* 文本字形回退路径：没有 sprite 层要保护，直接铺一层圆盘 */
 .ep-emoji-btn:not(.ep-emoji-sprite):hover {
   background-image:
     radial-gradient(circle at center, var(--bg-hover) 0 47%, transparent 49%);
 }
-
 .ep-emoji-btn:active {
-  transform: scale(0.9);
+  @apply scale-90;
+}
+.ep-emoji-btn:focus-visible {
+  @apply outline-none ring-2 ring-inset ring-accent;
 }
 
-/* ─── No results ─────────────────────────────────────────── */
+/* ─── 无结果 ───────────────────────────────────────────────── */
 .ep-no-results {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 40px 20px;
-  color: var(--text-muted);
-  font-size: 13px;
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-}
-.ep-no-results-emoji {
-  font-size: 36px;
+  @apply absolute inset-x-0 top-0 flex flex-col items-center justify-center gap-2
+         px-5 py-10 text-sm text-ink-muted;
 }
 
-/* ─── Loading state ──────────────────────────────────────── */
-.ep-loading {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  height: 100%;
-}
+/* ─── 加载态 ───────────────────────────────────────────────── */
 .ep-spinner {
-  width: 24px;
-  height: 24px;
-  border: 2px solid var(--border);
-  border-top-color: var(--accent);
-  border-radius: 50%;
+  @apply h-6 w-6 rounded-pill border-2 border-line border-t-accent;
+  /* 持续旋转的加载指示器不属于 token 表的「状态变化」动效，保留 0.6s */
   animation: ep-spin 0.6s linear infinite;
 }
 @keyframes ep-spin {
@@ -1756,87 +1496,53 @@ defineExpose({ cycleCategory })
   colliding with anything else in the app.
 -->
 <style>
+/* ==========================================================================
+   非 scoped 样式块：肤色弹层与 hover 预览都通过 <Teleport to="body">
+   移出本组件的 DOM 子树，Vue 的 scoped [data-v-xxx] 选择器对它们不可靠，
+   因此这两处样式保持全局（作用域形式不变）。
+   类名仍带 `ep-` 前缀避免与其他组件冲突；其中 .ep-tone-popup 被 closest()
+   用于点击外部关闭，**名字不可改**。
+   ========================================================================== */
+
+/* ─── 肤色浮层：面板圆角 + 浮层阴影 ───────────────────────── */
 .ep-tone-popup {
-  position: fixed;
-  display: flex;
-  gap: 4px;
-  padding: 6px;
-  background: var(--bg-elevated, var(--bg, #fff));
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  box-shadow: 0 4px 12px rgba(0,0,0,0.12);
-  z-index: 1000;
+  @apply fixed z-[1000] flex gap-1 rounded-chip border border-line
+         bg-surface-elevated p-1.5 shadow-panel;
 }
 .ep-tone-choice {
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  border: 2px solid transparent;
-  padding: 0;
-  cursor: pointer;
-  box-shadow: inset 0 0 0 1px rgba(0,0,0,0.08);
-  transition: transform .08s, border-color .12s;
+  @apply h-[22px] w-[22px] cursor-pointer rounded-pill border-2 border-transparent
+         p-0 ring-1 ring-inset ring-line transition duration-fast;
 }
 .ep-tone-choice:hover {
-  transform: scale(1.1);
+  @apply scale-110;
+}
+.ep-tone-choice:focus-visible {
+  @apply outline-none ring-2 ring-accent;
 }
 .ep-tone-choice.active {
-  border-color: var(--accent);
+  @apply border-accent;
 }
 
-/* Hover preview tooltip. Same rationale as .ep-tone-popup above for
-   living in this non-scoped block: it's teleported to <body>.
-   pointer-events: none so the tip never intercepts the mouse — this
-   matters because the tip is positioned over the grid and could
-   otherwise cause pointerleave/enter thrash when the cursor crosses it. */
+/* ─── hover 预览 ─────────────────────────────────────────────
+   pointer-events: none 是必须的：预览浮在网格上方，一旦能接收指针
+   就会与单元格的 pointerenter / pointerleave 相互抖动。 */
 .ep-tip {
-  position: fixed;
-  z-index: 1001;
-  pointer-events: none;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 4px;
-  padding: 10px 14px;
-  min-width: 96px;
-  max-width: 240px;
-  background: var(--bg-elevated, var(--bg, #fff));
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  box-shadow: 0 6px 20px rgba(0,0,0,0.18);
-  /* Slight fade-in; the tip only appears after a 350ms dwell so there's
-     no flicker when briefly sliding across cells. */
-  animation: ep-tip-in .12s ease-out;
+  @apply pointer-events-none fixed z-[1001] flex min-w-24 max-w-60 flex-col
+         items-center gap-1 rounded-item border border-line bg-surface-elevated
+         px-3.5 py-2.5 shadow-panel;
+  animation: ep-tip-in var(--dur-fast) var(--ease-out);
 }
 @keyframes ep-tip-in {
   from { opacity: 0; transform: translateY(2px); }
   to { opacity: 1; transform: translateY(0); }
 }
 .ep-tip-glyph {
-  /* Hi-res SVG preview rendered as an <img>. The vector source renders
-     at device-native resolution so it's crisp at any size — no more
-     2× bilinear upscale softness from the 48 px sprite bitmap. */
-  width: 96px;
-  height: 96px;
-  object-fit: contain;
+  @apply h-24 w-24 object-contain;
 }
 .ep-tip-glyph.fallback {
-  /* Defensive fallback when the emoji isn't in the sprite index (e.g. a
-     future emoji-mart entry that the build script hasn't covered yet).
-     Reset the box to inline-text geometry and let the OS color-emoji
-     font render the glyph. */
-  width: auto;
-  height: auto;
-  background: none;
-  font-size: 96px;
-  line-height: 1;
+  @apply h-auto w-auto bg-none text-8xl leading-none;
 }
 .ep-tip-name {
-  font-size: 12px;
-  color: var(--text);
-  text-align: center;
-  word-break: break-word;
-  /* :first-letter capitalize is fine — emoji-mart names are lowercase. */
-  text-transform: capitalize;
+  @apply break-words text-center text-xs text-ink capitalize;
 }
 </style>

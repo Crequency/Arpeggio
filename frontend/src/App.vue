@@ -108,6 +108,21 @@ const detailType = ref<string>('')
 const detailItem = ref<Item | null>(null)
 const loading = ref(false)
 
+// 首屏「音符落下」入场：只在第一轮列表渲染时挂 animate-fade-up + stagger-N。
+// 之后的刷新（搜索 / 切分类，refresh 会被反复调用）与滚动加载都不再播放——
+// DESIGN.md 第 2 节明确 stagger 仅用于首次渲染列表。420ms ≈ 最长 stagger 延迟
+// （120ms）+ 动画时长，播放完就把类摘掉，避免后续新增节点再触发。
+const listEnterAnimating = ref(false)
+let listEnterPlayed = false
+function playListEnter() {
+  if (listEnterPlayed) return
+  listEnterPlayed = true
+  listEnterAnimating.value = true
+  window.setTimeout(() => {
+    listEnterAnimating.value = false
+  }, 420)
+}
+
 // 分页
 const PAGE_SIZE = 20
 const page = ref(1)
@@ -266,6 +281,8 @@ async function refresh(opts?: { silent?: boolean }) {
     total.value = r?.total || 0
     if (selectedIdx.value >= items.value.length) selectedIdx.value = -1
     loadThumbs(items.value)
+    // 首次加载播放一次入场（之后 refresh 里 listEnterPlayed 已置位，不再播放）
+    playListEnter()
   } finally {
     if (!silent) loading.value = false
   }
@@ -1197,6 +1214,44 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
+// —— 音级色标 & 波形条（DESIGN.md 第 1、3 节：内容类型＝音高）——
+// 颜色只以 CSS 变量（token）形式引用，不写死色值：深浅两套主题由 style.css 的
+// --pitch-* 自动切换。
+const PITCH_COLOR: Record<string, string> = {
+  '': 'var(--pitch-all)',
+  all: 'var(--pitch-all)', // 主音 · 蓝（「全部」tab）
+  fav: 'var(--pitch-fav)', // 收藏 · 琥珀
+  text: 'var(--pitch-text)', // 文本 · 青
+  image: 'var(--pitch-image)', // 图片 · 紫
+  file: 'var(--pitch-file)', // 文件 · 绿
+  link: 'var(--pitch-link)', // 链接 · 靛
+  code: 'var(--pitch-code)', // 代码 · 品红
+}
+
+// 类型 / tab key → 音级色。未知类型回落到主音色。
+function pitchOf(key: string): string {
+  return PITCH_COLOR[key] || PITCH_COLOR['']
+}
+
+// 波形条的「内容体量」：文本/链接/代码用字符数，图片/文件用字节数。
+function waveformLength(it: Item): number {
+  if (it.type === 'image' || it.type === 'file') return it.size || 0
+  return it.charCount || (it.preview || '').length
+}
+
+// 高度映射（DESIGN.md 第 3 节公式）：8 ~ 28px，对数刻度，
+// 让「短文本」和「一屏代码」都有可辨识但不过分的差异。
+function barHeight(it: Item): number {
+  return Math.round(8 + 20 * Math.min(1, Math.log10(waveformLength(it) + 1) / 3))
+}
+
+// 列表项入场的错峰延迟类。必须写成字面量数组：Tailwind 的 content 扫描基于
+// 源文本，`'stagger-' + n` 拼出来的类名扫不到，构建时 .stagger-* 会被 purge。
+const STAGGER_CLASSES = ['stagger-1', 'stagger-2', 'stagger-3', 'stagger-4', 'stagger-5', 'stagger-6']
+function staggerClass(idx: number): string {
+  return STAGGER_CLASSES[idx % STAGGER_CLASSES.length]
+}
+
 // 后端语言名（小写，由 internal/lang.Detect 返回，详见 chroma 与启发式规则）
 // → 前端展示名映射。未命中走首字母大写兜底；空串显示通用 Code。
 const LANG_LABEL: Record<string, string> = {
@@ -1350,11 +1405,16 @@ function showEmojiToast(msg: string) {
           "还原/移动/大小/最小化/最大化/关闭"系统菜单。让按钮永不获焦即可绕开。
         -->
         <button v-for="(opt, idx) in typeOptions" :key="opt.key"
+          class="filter-tab"
           :class="{ active: typeFilter === opt.key && view === 'main' }"
+          :style="{ '--bar-color': pitchOf(opt.key) }"
           :title="idx === 0 ? opt.label : `${opt.label} (Alt+${idx})`"
           tabindex="-1"
           @mousedown.prevent
           @click="view = 'main'; typeFilter = opt.key as any; refresh({ silent: true }); ($event.currentTarget as HTMLElement).blur()">
+          <!-- 音级圆点：激活时亮起该分类的音级色（--bar-color 由本按钮内联给出）
+               —— 静息态是谱线灰，宽度不占位变化，切换分类时 tab 行不会跳动。 -->
+          <span class="pitch-dot" aria-hidden="true" />
           <component :is="opt.icon" :size="13" />
           <span>{{ opt.label }}</span>
         </button>
@@ -1364,7 +1424,7 @@ function showEmojiToast(msg: string) {
              受 emojiEnabled 总开关控制：关闭时整个入口消失。 -->
         <button
           v-if="emojiEnabled"
-          class="tab-emoji"
+          class="filter-tab tab-emoji"
           :class="{ active: view === 'emoji' }"
           :title="t('emoji')"
           tabindex="-1"
@@ -1375,18 +1435,18 @@ function showEmojiToast(msg: string) {
         </button>
       </nav>
 
-      <div class="content-area">
-        <main v-show="view === 'main'" class="list" ref="listRef" @scroll="onListScroll">
+      <div class="relative flex-1 overflow-hidden">
+        <main v-show="view === 'main'" class="h-full overflow-y-auto py-1" ref="listRef" @scroll="onListScroll">
         <div v-if="loading" class="empty">{{ t('loading') }}</div>
         <div v-else-if="items.length === 0" class="empty">
-          <ClipboardList :size="48" class="empty-icon" />
+          <ClipboardList :size="48" class="text-line" />
           <div>{{ t('empty') }}</div>
-          <div class="hint">{{ t('emptyHint') }}</div>
+          <div class="text-xs opacity-60">{{ t('emptyHint') }}</div>
         </div>
 
         <div v-for="(it, idx) in items" :key="it.id" class="item"
           :data-idx="idx"
-          :class="{ active: idx === selectedIdx, pinned: it.pinned, 'multi-selected': isSelected(it) }"
+          :class="[{ active: idx === selectedIdx, pinned: it.pinned, 'multi-selected': isSelected(it) }, listEnterAnimating ? `animate-fade-up ${staggerClass(idx)}` : '']"
           @click.ctrl="onItemCtrlClick(idx, it)"
           @click.meta="onItemCtrlClick(idx, it)"
           @click="onItemClick(idx, it, $event)"
@@ -1395,11 +1455,20 @@ function showEmojiToast(msg: string) {
           @contextmenu.meta="onItemContextMenuCtrl($event, it, idx)"
           @contextmenu="onItemContextMenu($event, it, idx)">
 
+          <!-- 波形条（Arpeggio 标志性元素）：高度＝内容体量的对数映射（8~28px），
+               颜色＝该条目的音级色，选中时亮起（.waveform-bar--active）。
+               绝对定位 + my-auto 垂直居中：不参与内容流，也不改变任何点击区域。 -->
+          <span
+            class="waveform-bar absolute left-1 top-0 bottom-0 my-auto"
+            :class="{ 'waveform-bar--active': isSelected(it) || idx === selectedIdx }"
+            :style="{ '--bar-h': barHeight(it) + 'px', '--bar-color': pitchOf(it.type) }"
+          />
+
           <!-- 第一行：元信息 + 操作按钮 -->
-          <div class="item-row1">
-            <span class="item-meta">
+          <div class="flex items-center justify-between gap-2">
+            <span class="tnum text-2xs tracking-[.2px] text-ink-muted">
               <span v-for="(p, i) in metaParts(it)" :key="i">
-                <span class="meta-sep" v-if="i > 0">·</span>{{ p }}
+                <span class="mx-1 opacity-40" v-if="i > 0">·</span>{{ p }}
               </span>
             </span>
             <div class="item-actions" @click.stop>
@@ -1421,43 +1490,43 @@ function showEmojiToast(msg: string) {
           </div>
 
           <!-- 第二行：内容预览 -->
-          <div class="item-row2">
+          <div class="min-h-5 text-left">
             <!-- 图片 -->
             <template v-if="it.type === 'image'">
               <div class="thumb">
                 <img v-if="imageThumbs[it.id]" :src="imageThumbs[it.id]" />
-                <div v-else class="thumb-ph"><ImageIcon :size="20" /></div>
+                <div v-else class="text-ink-muted"><ImageIcon :size="20" /></div>
               </div>
             </template>
             <!-- 文件 -->
             <template v-else-if="it.type === 'file'">
-              <div v-if="fileThumbs[it.id]" class="file-with-thumb">
+              <div v-if="fileThumbs[it.id]" class="flex flex-col gap-1.5">
                 <div class="thumb">
                   <img :src="fileThumbs[it.id]" />
                 </div>
-                <div class="file-row">
-                  <ImageIcon :size="14" class="file-icon" />
-                  <span class="file-name">{{ (it.preview || '').split('\n')[0] }}</span>
+                <div class="flex items-center gap-1.5 text-sm text-ink">
+                  <ImageIcon :size="14" class="shrink-0 text-accent" />
+                  <span class="truncate">{{ (it.preview || '').split('\n')[0] }}</span>
                 </div>
               </div>
-              <div v-else class="file-list">
-                <div v-for="(fname, fi) in (it.preview || '').split('\n').slice(0, 5)" :key="fi" class="file-row">
-                  <component :is="isImageFile(fname) ? ImageIcon : FileIcon" :size="14" class="file-icon" />
-                  <span class="file-name">{{ fname }}</span>
+              <div v-else class="flex flex-col gap-1">
+                <div v-for="(fname, fi) in (it.preview || '').split('\n').slice(0, 5)" :key="fi" class="flex items-center gap-1.5 text-sm text-ink">
+                  <component :is="isImageFile(fname) ? ImageIcon : FileIcon" :size="14" class="shrink-0 text-accent" />
+                  <span class="truncate">{{ fname }}</span>
                 </div>
-                <div v-if="(it.preview || '').split('\n').length > 5" class="file-more">
+                <div v-if="(it.preview || '').split('\n').length > 5" class="pl-5 text-2xs text-ink-muted">
                   {{ t('moreFiles', { n: (it.preview || '').split('\n').length - 5 }) }}
                 </div>
               </div>
             </template>
             <!-- 文本/代码/链接 -->
-            <div v-else class="item-preview">
+            <div v-else class="line-clamp-3 cursor-pointer break-all text-left text-sm text-ink">
               <span v-if="it.note" class="note-tag"><Edit3 :size="13" /> {{ it.note }}</span>
               <template v-else>{{ it.preview || t('empty2') }}</template>
             </div>
           </div>
         </div>
-        <div v-if="loadingMore" class="loading-more">{{ t('loading') }}</div>
+        <div v-if="loadingMore" class="py-3 text-center text-xs text-ink-muted">{{ t('loading') }}</div>
       </main>
 
       <!-- Emoji Picker 视图: 始终保持布局(有宽高)，visibility 控制可见性，切换零延迟。
@@ -1471,7 +1540,9 @@ function showEmojiToast(msg: string) {
 
       <!-- 回到顶部 -->
       <Transition name="fade">
-        <button v-if="showBackTop && view === 'main'" class="back-top" :title="t('backTop')" @click="scrollToTop">
+        <button v-if="showBackTop && view === 'main'"
+          class="back-top fixed bottom-10 right-5 z-50 flex h-9 w-9 cursor-pointer items-center justify-center rounded-pill border border-line bg-line text-ink shadow-card transition-colors duration-base hover:border-accent hover:bg-accent hover:text-surface-elevated"
+          :title="t('backTop')" @click="scrollToTop">
           <ArrowUp :size="18" />
         </button>
       </Transition>
@@ -1479,11 +1550,11 @@ function showEmojiToast(msg: string) {
       <footer v-if="view === 'main'" class="statusbar">
         <span v-if="displaySelectedCount > 0">{{ t('selectedCount', { n: displaySelectedCount }) }} | {{ total }} {{ t('records') }}</span>
         <span v-else>{{ total }} {{ t('records') }}</span>
-        <span class="dim">{{ t('statusHint') }}</span>
+        <span class="opacity-70">{{ t('statusHint') }}</span>
       </footer>
       <footer v-else-if="view === 'emoji'" class="statusbar">
         <span></span>
-        <span class="dim">{{ t('emojiHint') }}</span>
+        <span class="opacity-70">{{ t('emojiHint') }}</span>
       </footer>
 
       <!-- Emoji 复制成功提示 -->
@@ -1497,7 +1568,7 @@ function showEmojiToast(msg: string) {
       </div>
       <!-- 文本详情 -->
       <div v-else-if="view === 'main' && detailVisible" class="detail-mask" @click.self="detailVisible = false">
-        <div class="detail">
+        <div class="panel-surface detail">
           <div class="detail-head">
             <!-- 标题栏直接复用列表卡片下方的元信息（metaParts），保持视觉一致：
                  类型/语言 · 大小 · 字符数/文件数 · 时间。无 detailItem 时回退到 t('detail')。
@@ -1507,7 +1578,7 @@ function showEmojiToast(msg: string) {
                  复制直接复用列表卡片同款 doCopy(item)（按 id 让后端读原始内容写回剪贴板，
                  不依赖前端已截断/转义后的 detailContent，链接/代码等都安全）。
                  仅在有 detailItem 时显示——空态/异常态隐藏避免点击空操作。 -->
-            <div class="detail-actions">
+            <div class="flex shrink-0 gap-0.5">
               <button v-if="detailItem" :title="t('copy')" @click="doCopy(detailItem)"><Copy :size="14" /></button>
               <button class="detail-close" @click="detailVisible = false">✕</button>
             </div>
@@ -1596,9 +1667,9 @@ function showEmojiToast(msg: string) {
     <Transition name="fade">
       <div v-if="noteVisible" class="confirm-mask" @click.self="onNoteCancel">
         <div class="note-box">
-          <div class="note-head">
-            <span>{{ t('note') }}</span>
-            <button class="note-close" @click="onNoteCancel"><span style="font-size:16px;color:#a8adbd">✕</span></button>
+          <div class="flex items-center justify-between">
+            <span class="text-md font-semibold text-ink">{{ t('note') }}</span>
+            <button class="note-close" @click="onNoteCancel"><span class="text-lg text-ink-secondary">✕</span></button>
           </div>
           <input ref="noteInputRef" class="note-input" v-model="noteText" :placeholder="t('noteHint')"
             @keydown.enter="onNoteOk" @keydown.escape="onNoteCancel" />
@@ -1617,262 +1688,382 @@ function showEmojiToast(msg: string) {
 </template>
 
 <style>
-* { box-sizing: border-box; }
-:root, [data-theme="dark"] {
-  --bg: #14161c; --bg-elevated: #242833; --bg-hover: #1e222c; --bg-active: #2b3140;
-  --bg-sidebar: #0f1117; --bg-statusbar: #171a22;
-  --border: #2a2f3a; --border-light: #1c2029;
-  --text: #e6e8ef; --text-secondary: #a8adbd; --text-muted: #6b7280;
-  --accent: #3b82f6; --accent-hover: #2563eb;
-  --danger: #ef4444; --warning: #fbbf24; --success: #4ade80;
-  --scrollbar: #2a2f3a;
-}
-[data-theme="light"] {
-  --bg: #f5f5f5; --bg-elevated: #ffffff; --bg-hover: #eeeeee; --bg-active: #e0e7f1;
-  --bg-sidebar: #f0f1f3; --bg-statusbar: #f0f1f3;
-  --border: #dcdee3; --border-light: #eeeeee;
-  --text: #1a1a1a; --text-secondary: #555555; --text-muted: #888888;
-  --accent: #3b82f6; --accent-hover: #2563eb;
-  --danger: #ef4444; --warning: #f59e0b; --success: #22c55e;
-  --scrollbar: #cccccc;
-}
-html, body, #app {
-  margin: 0; padding: 0;
-  height: 100vh; width: 100vw;
-  font-family: -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  background: var(--bg); color: var(--text); overflow: hidden;
-}
+/* ==========================================================================
+   App.vue（主面板）组件样式
+   --------------------------------------------------------------------------
+   作用域：全局、非 scoped —— 保持原样（Settings.vue / EmojiPicker.vue 的全局
+   弹层与滚动条依赖这里的既有约定）。
+
+   设计语言：音乐意象（琶音）。设计令牌、基础层与跨组件部件
+   （.waveform-bar / .pitch-dot / .panel-surface / .focus-ring / .tnum /
+   .stagger-*）都在 src/style.css；本文件只写主面板专属部件，且只用
+   DESIGN.md 第 2 节的 token（颜色 / 圆角 / 字号 / 动效），不写死色值、
+   不使用透明度修饰符。
+
+   ⚠️ 实测约束（Tailwind 3.4，勿改回）：
+   1. 这里不能用 `@layer components` 包一层：SFC 的 <style> 内没有
+      `@tailwind components` 指令，孤立的 @layer 会直接抛 CssSyntaxError
+      「`@layer components` is used but no matching `@tailwind components`
+      directive is present.」→ 样式不生效且 npm run build 失败。
+      正确写法＝普通规则 + @apply（本文件全篇如此）。
+   2. 能被 SFC @apply 引用的自定义类，只包括 tailwind.config.js 的
+      plugin() 注册项（.waveform-bar / .waveform-bar--active / .pitch-dot /
+      .panel-surface / .focus-ring / .tnum / .no-drag）；写在 style.css
+      的 @layer 里的自定义类在别的文件 @apply 会报 “class does not exist”。
+   ⚠️ 待补：`stagger-1..6` 目前不在 config 插件也不在 style.css（Lead 正在
+      调整令牌落点），所以首屏入场的错峰延迟暂时不生效 —— 一旦在 config 里
+      注册回来，模板里的 `stagger-N` 会自动生效，无需改本文件。
+   ========================================================================== */
+
+/* —— 外壳 —— */
 .app {
-  display: flex; flex-direction: column; height: 100vh;
-  background: var(--bg); overflow: hidden;
+  @apply flex h-screen flex-col overflow-hidden bg-surface;
 }
+/* 窗口拖拽（.drag-region / --wails-draggable）由 src/style.css 的 @layer base
+   提供，这里不再重复定义。 */
 
-/* 可拖拽区域：本容器可拖；内部所有输入/按钮自动排除 */
-.drag-region {
-  --wails-draggable: drag;
-  -webkit-app-region: drag;
+/* —— 顶栏 / 搜索 —— */
+.topbar {
+  @apply flex items-center gap-2 border-b border-line px-3 py-2.5;
 }
-.drag-region input,
-.drag-region button,
-.drag-region select,
-.drag-region textarea,
-.drag-region a {
-  --wails-draggable: no-drag;
-  -webkit-app-region: no-drag;
+.search {
+  @apply flex flex-1 items-center gap-1.5 rounded-chip border border-transparent bg-surface-elevated px-2.5 py-1.5 transition-colors duration-fast;
 }
-
-.topbar { display: flex; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--border); align-items: center; }
-/* 过去 Mac 下给红黄绿按钮预留了 80px，现在按钮已在 panel_darwin.m 里隐藏，
-   这里不再需要 padding-left 偏移。 */
-.search { flex: 1; display: flex; align-items: center; gap: 6px; background: var(--bg-elevated); border-radius: 8px; padding: 6px 10px; }
-.search input { flex: 1; background: transparent; border: none; outline: none; color: var(--text); font-size: 14px; }
-.search-icon { color: var(--text-muted); flex-shrink: 0; }
+.search:focus-within {
+  @apply border-accent;
+}
+.search input {
+  @apply flex-1 border-none bg-transparent text-base text-ink outline-none placeholder:text-ink-muted;
+}
+.search-icon {
+  @apply shrink-0 text-ink-muted;
+}
 .search-clear {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 18px; height: 18px; padding: 0;
-  background: var(--text-muted); color: var(--bg-elevated);
-  border: none; border-radius: 50%;
-  cursor: pointer; flex-shrink: 0;
-  opacity: .75; transition: opacity .15s, background-color .15s;
+  @apply flex h-4.5 w-4.5 shrink-0 cursor-pointer items-center justify-center rounded-pill border-none bg-ink-muted p-0 text-surface-elevated transition-colors duration-fast;
 }
-.search-clear:hover { opacity: 1; background: var(--text-secondary); }
-.search-clear:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.search-clear:hover {
+  @apply bg-ink-secondary;
+}
+.search-clear:focus-visible {
+  @apply focus-ring;
+}
+
+/* 顶栏图标按钮（置顶 / 设置） */
 .icon-btn {
-  background: transparent; border: 1px solid var(--border); color: var(--text-secondary);
-  width: 34px; height: 34px; border-radius: 8px; cursor: pointer;
-  transition: all .15s;
-  display: flex; align-items: center; justify-content: center;
+  @apply flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-chip border border-line bg-transparent text-ink-secondary transition-colors duration-fast;
 }
-.icon-btn:hover { background: var(--bg-elevated); color: var(--text-secondary); }
-.icon-btn.active { background: var(--accent); border-color: #3b82f6; color: #fff; }
-
-.filters { display: flex; gap: 4px; padding: 6px 10px; border-bottom: 1px solid var(--border); overflow-x: auto; flex-wrap: nowrap; }
-.filters button {
-  display: inline-flex; align-items: center; gap: 3px;
-  background: var(--bg-elevated); border: 1px solid transparent; color: var(--text-secondary);
-  padding: 3px 7px; border-radius: 12px; font-size: 11px; cursor: pointer; white-space: nowrap;
+.icon-btn:hover {
+  @apply bg-surface-elevated text-ink;
 }
-.filters button.active { background: var(--accent); color: #fff; }
+.icon-btn:focus-visible {
+  @apply focus-ring;
+}
+.icon-btn.active {
+  @apply border-accent bg-accent text-surface-elevated;
+}
 
-/* Emoji tab: pushed to the far right with margin-left:auto, separated from
-   the clipboard-content filters by a subtle vertical divider on its left.
-   Conceptually this button is a "tool" (opens a different view) rather than
-   a content filter, so the layout hints at that distinction. */
-.filters button.tab-emoji {
+/* —— 类型 tab（内容筛选）——
+   7 个内容类型＝7 个音级：激活态＝音级圆点亮起 + 音级色内描边（不做大面积铺色）。
+   --bar-color 由模板按类型内联给出（变量定义见 style.css）。 */
+.filters {
+  @apply flex flex-nowrap gap-1 overflow-x-auto border-b border-line px-2.5 py-1.5;
+}
+.filter-tab {
+  @apply inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-pill border border-transparent bg-surface-elevated px-1.5 py-[3px] text-2xs text-ink-secondary transition-colors duration-fast;
+}
+.filter-tab:hover {
+  @apply bg-surface-hover text-ink;
+}
+.filter-tab.active {
+  @apply bg-surface-active text-ink;
+  box-shadow: inset 0 0 0 1px var(--bar-color, var(--accent));
+}
+/* 焦点环排在 .active 之后：两者同为 (0,2,0) 特异性且都是 box-shadow，
+   靠顺序让键盘焦点时以焦点环为准（焦点是更强的状态）。 */
+.filter-tab:focus-visible {
+  @apply focus-ring;
+}
+/* 音级圆点：静息＝谱线灰，激活＝该类型音级色。几何与底色来自 style.css 的
+   .pitch-dot，这里只覆盖「tab 内」的静止/激活两态。 */
+.filter-tab .pitch-dot {
+  @apply bg-wave-rest;
+}
+.filter-tab.active .pitch-dot {
+  background: var(--bar-color, var(--accent));
+}
+
+/* Emoji tab 是「工具型」入口（切换视图，不是内容筛选）：推到最右，
+   左侧加一条细分隔线做视觉区隔。
+   ::before 必须显式写 content —— preflight 已关闭，before: 工具类拿不到
+   Tailwind 注入的默认 --tw-content。 */
+.tab-emoji {
+  @apply relative;
   margin-left: auto;
-  position: relative;
 }
-.filters button.tab-emoji::before {
+.tab-emoji::before {
   content: '';
-  position: absolute;
-  left: -6px;
-  top: 4px;
-  bottom: 4px;
-  width: 1px;
-  background: var(--border);
+  @apply absolute -left-1.5 bottom-1 top-1 w-px bg-line;
 }
 
-/* Pulse-dot indicator that used to live on the emoji tab button while a
-   runtime sprite build was in progress is gone — sprites are now pre-bundled
-   WebP imports (always ready), so there's nothing to indicate. The CSS
-   block (and its companion @keyframes / reduced-motion override) was
-   removed along with the `.emoji-pulse` span and the `emojiSpriteBuilding`
-   computed in the script. If you ever reintroduce a runtime build phase,
-   bring all three back together. */
+/* —— 列表 —— */
+.empty {
+  @apply flex flex-col items-center gap-2.5 px-5 py-14 text-center text-ink-muted;
+}
 
-.list { height: 100%; overflow-y: auto; padding: 4px 0; }
-.empty { text-align: center; padding: 60px 20px; color: var(--text-muted); display: flex; flex-direction: column; align-items: center; gap: 10px; }
-.empty-icon { color: #2a2f3a; }
-.empty .hint { font-size: 12px; opacity: .6; }
-.loading-more { text-align: center; padding: 12px; font-size: 12px; color: var(--text-muted); }
-
+/* .item 是禁区类名：App.vue 内用 querySelector('.item[data-idx="…"]') 做键盘
+   滚动定位，类名与 data-idx 都不能改。 */
 .item {
-  display: flex; flex-direction: column; gap: 6px;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--border-light);
-  cursor: pointer; transition: all .12s;
-  user-select: none;
+  @apply relative flex cursor-pointer select-none flex-col gap-1.5 border-b border-line-light py-2.5 pl-4 pr-3 transition-colors duration-fast;
 }
-.item:hover { background: var(--bg-hover); }
-.item.active { background: var(--bg-active); border-left: 3px solid #3b82f6; }
-.item.pinned { border-left: 3px solid #3b82f6; }
-.item.multi-selected { background: var(--bg-active); }
+.item:hover {
+  @apply bg-surface-hover;
+}
+.item.active,
+.item.multi-selected {
+  @apply bg-surface-active;
+}
+/* 置顶项：左侧 2px 主音色标记。用 inset shadow 而非 border，避免占位宽度跳动
+   与左侧波形条打架。 */
+.item.pinned {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
 
-.item-row1 {
-  display: flex; justify-content: space-between; align-items: center;
+.item-actions {
+  @apply invisible flex shrink-0 gap-0.5;
 }
-.item-meta {
-  font-size: 11px; color: var(--text-muted); letter-spacing: .2px;
+/* 悬停 / 键盘选中 / 多选 / 内部按钮获焦（键盘可达）时露出操作按钮 */
+.item:hover .item-actions,
+.item.active .item-actions,
+.item.multi-selected .item-actions,
+.item:focus-within .item-actions {
+  @apply visible;
 }
-.meta-sep {
-  margin: 0 5px; opacity: .4;
-}
-.item-actions { display: flex; gap: 2px; flex-shrink: 0; visibility: hidden; }
-.item:hover .item-actions, .item.active .item-actions { visibility: visible; }
 .item-actions button {
-  background: transparent; border: none; color: var(--text-secondary);
-  width: 26px; height: 26px; border-radius: 6px; cursor: pointer;
-  display: flex; align-items: center; justify-content: center;
+  @apply flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-chip border-none bg-transparent text-ink-secondary transition-colors duration-fast;
 }
-.item-actions button:hover { background: var(--border); color: #fff; }
-.item-actions button.active { color: var(--warning); }
-
-.item-row2 { min-height: 20px; text-align: left; }
-
-.item-preview {
-  font-size: 13px; line-height: 1.5; color: var(--text);
-  text-align: left;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  word-break: break-all;
-  cursor: pointer;
+.item-actions button:hover {
+  @apply bg-line text-ink;
 }
-.item-preview:hover { }
-.note-tag {
-  display: inline-flex; align-items: center; gap: 4px;
-  font-weight: 600; color: var(--text);
+.item-actions button:focus-visible {
+  @apply focus-ring;
 }
-.note-tag svg { color: var(--accent); flex-shrink: 0; }
+.item-actions button.active {
+  @apply text-warning;
+}
 
+/* 缩略图（图片条目 / 单图片文件） */
 .thumb {
-  width: 140px; height: 90px; border-radius: 6px;
-  background: var(--bg-elevated); overflow: hidden;
-  display: flex; align-items: center; justify-content: center;
-  cursor: pointer;
+  @apply flex h-[90px] w-[140px] cursor-pointer items-center justify-center overflow-hidden rounded-chip bg-surface-elevated;
 }
-.thumb img { width: 100%; height: 100%; object-fit: cover; }
-.thumb-ph { color: var(--text-muted); }
+.thumb img {
+  @apply h-full w-full object-cover;
+}
 
+/* 备注标签 */
+.note-tag {
+  @apply inline-flex items-center gap-1 font-semibold text-ink;
+}
+.note-tag svg {
+  @apply shrink-0 text-accent;
+}
+
+/* —— 状态栏 —— */
 .statusbar {
-  display: flex; justify-content: space-between;
-  padding: 6px 12px; font-size: 11px; color: var(--text-muted);
-  border-top: 1px solid var(--border); background: var(--bg-statusbar);
+  @apply flex justify-between border-t border-line bg-surface-statusbar px-3 py-1.5 text-2xs text-ink-muted;
 }
-.statusbar .dim { opacity: .7; }
-
-/* 回到顶部浮动按钮 */
-.back-top {
-  position: fixed;
-  right: 20px;
-  bottom: 40px;
-  width: 36px; height: 36px;
-  border-radius: 50%;
-  background: var(--border);
-  border: 1px solid var(--border);
-  color: var(--text);
-  cursor: pointer;
-  display: flex; align-items: center; justify-content: center;
-  box-shadow: 0 2px 8px rgba(0,0,0,.3);
-  transition: all .2s;
-  z-index: 50;
+/* 回到顶部按钮：布局/配色写模板 utility，这里只补键盘焦点环
+   （.focus-ring 由 tailwind.config.js 的插件注册，可在任意 SFC 里 @apply） */
+.back-top:focus-visible {
+  @apply focus-ring;
 }
-.back-top:hover { background: var(--accent); border-color: #3b82f6; }
-.fade-enter-active, .fade-leave-active { transition: opacity .2s; }
-.fade-enter-from, .fade-leave-to { opacity: 0; }
 
-.detail-mask { position: fixed; inset: 0; background: rgba(0,0,0,.8); display: flex; align-items: center; justify-content: center; z-index: 100; }
-.detail { background: var(--bg-elevated); border-radius: 10px; width: calc(100% - 16px); max-height: 80vh; display: flex; flex-direction: column; box-shadow: 0 10px 30px rgba(0,0,0,.3); margin: 0 8px; }
-.detail-head { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--border); font-size: 13px; }
-/* 关闭按钮：尺寸/圆角/hover 底色与列表卡片右侧的 .item-actions button 保持一致，
-   视觉上对齐"功能按钮"语言。字号 16 是因为里面是字符 ✕（lucide 图标都是 14，
-   但这里是文本字形，需要稍大才平衡）。 */
+/* —— 遮罩层 ——
+   统一使用插件类 .scrim：底色取 src/style.css 的 --mask 令牌，随主题自适应。 */
+.detail-mask,
+.confirm-mask {
+  @apply scrim flex items-center justify-center;
+}
+.detail-mask {
+  @apply fixed inset-0 z-[100];
+}
+.confirm-mask {
+  @apply fixed inset-0 z-[200];
+}
+
+/* —— 详情面板（浮层样式复用 style.css 的 .panel-surface）—— */
+.detail {
+  @apply relative mx-2 flex max-h-[80vh] w-[calc(100%-16px)] flex-col;
+}
+.detail-head {
+  @apply flex items-center justify-between border-b border-line px-3.5 py-2.5 text-sm;
+}
+/* 头部按钮（复制 / ✕）：与列表卡片的 .item-actions button 同一套「功能按钮」语言。
+   字号 lg 是因为 ✕ 是文本字形（lucide 图标是 14px），需要大一号才平衡。 */
 .detail-head button {
-  background: transparent; border: none; color: var(--text-secondary);
-  width: 26px; height: 26px; border-radius: 6px; cursor: pointer;
-  display: flex; align-items: center; justify-content: center;
-  font-size: 16px; line-height: 1; padding: 0;
+  @apply flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-chip border-none bg-transparent p-0 text-lg leading-none text-ink-secondary transition-colors duration-fast;
 }
-.detail-head button:hover { background: var(--border); color: #fff; }
-/* 详情头右侧动作组：与列表卡片的 .item-actions 视觉语言一致（gap:2px 紧凑排布）。 */
-.detail-actions { display: flex; gap: 2px; flex-shrink: 0; }
-/* 详情标题：复用 metaParts，颜色用次级文本色弱化、字号略小，避免与正文抢视觉权重。
-   超长 URL/文件名截断防止把 ✕ 按钮挤出去（加 min-width:0 让 flex 子项可收缩）。 */
+.detail-head button:hover {
+  @apply bg-line text-ink;
+}
+.detail-head button:focus-visible {
+  @apply focus-ring;
+}
+/* 标题即列表卡片的 metaParts：次级色 + 略小字号，避免与正文抢权重；
+   超长 URL / 文件名截断（min-w-0 让 flex 子项可收缩）。 */
 .detail-meta {
-  font-size: 12px;
-  color: var(--text-secondary);
-  letter-spacing: .2px;
-  flex: 1; min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  margin-right: 12px;
-  /* 显式靠左：父级（.detail / 模态外层）继承了 text-align:center，
-     不指定的话 12px 短文本在 flex:1 容器里会视觉居中。 */
-  text-align: left;
+  @apply mr-3 min-w-0 flex-1 truncate text-left text-xs tracking-[.2px] text-ink-secondary;
 }
-.detail-body { padding: 14px; overflow: auto; text-align: left; }
-.detail-body pre { margin: 0; white-space: pre-wrap; word-break: break-all; font-size: 13px; color: var(--text); text-align: left; }
-.detail-body img { max-width: 100%; border-radius: 6px; }
-/* 链接详情：经典浏览器链接观感（蓝/紫 + 下划线 + 手形光标），
-   保留与 pre 一致的等宽字体和长串换行，避免超长 url 撑破面板。 */
+.detail-body {
+  @apply overflow-auto p-3.5 text-left;
+}
+.detail-body pre {
+  @apply m-0 whitespace-pre-wrap break-all text-left text-sm text-ink;
+}
+.detail-body img {
+  @apply max-w-full rounded-chip;
+}
+/* 链接详情：保留经典链接观感（强调色 + 下划线 + 手形光标） */
 .detail-link {
-  display: block;
-  font-family: 'SF Mono', 'Consolas', 'Menlo', monospace;
-  font-size: 13px;
-  line-height: 1.5;
-  color: #2563eb;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  word-break: break-all;
-  white-space: pre-wrap;
-  cursor: pointer;
+  @apply block cursor-pointer whitespace-pre-wrap break-all font-mono text-sm leading-normal text-accent underline underline-offset-2 transition-colors duration-fast;
 }
-.detail-link:hover { color: #1d4ed8; }
-.detail-link:active { color: #1e40af; }
-
-/* 代码高亮：仅 code 类型条目使用，token 颜色由 highlight.js 的 GitHub 主题提供。
-   这里只覆写字体/行距，并把主题默认的灰底改为透明，融入 .detail 面板背景。 */
+.detail-link:hover {
+  @apply text-accent-hover;
+}
+/* 代码高亮：token 颜色由 highlight.js 主题提供，这里只覆盖字体 / 底色 */
 .detail-body pre.code-hl {
-  font-family: 'SF Mono', 'Consolas', 'Menlo', monospace;
-  font-size: 12.5px;
-  line-height: 1.55;
-  background: transparent;
-  padding: 0;
+  @apply bg-transparent p-0 font-mono text-xs;
+}
+/* 图片纯预览（无边框） */
+.detail-img-only {
+  @apply max-h-[80vh] max-w-[calc(100%-32px)] cursor-pointer rounded-chip object-contain shadow-panel;
 }
 
-/* 浅色主题下反向覆盖为 GitHub 官方浅色调色板（默认 import 的是 github-dark）。 */
+/* —— 右键菜单 —— */
+.ctx-mask {
+  @apply fixed inset-0 z-[180];
+}
+.ctx-menu {
+  @apply fixed z-[181] min-w-[180px] rounded-chip border border-line bg-surface-elevated py-1 shadow-panel;
+}
+.ctx-menu button {
+  @apply flex w-full cursor-pointer items-center gap-2 border-none bg-transparent px-3.5 py-1.5 text-left text-sm text-ink;
+}
+.ctx-menu button:hover {
+  @apply bg-surface-hover;
+}
+.ctx-menu .ctx-danger {
+  @apply text-danger;
+}
+.ctx-menu .ctx-danger:hover {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+.ctx-sep {
+  @apply mx-2 my-1 h-px bg-line;
+}
+
+/* —— 确认 / 提示弹窗 ——
+   类名与 Settings.vue 的弹窗同名同款（那份在 scoped 样式里），保证跨视图一致。 */
+.confirm-box {
+  @apply flex w-80 flex-col gap-3.5 rounded-panel border border-line bg-surface-elevated p-5 shadow-panel;
+}
+.confirm-icon {
+  @apply flex justify-center text-warning;
+}
+.confirm-body {
+  @apply text-center;
+}
+.confirm-title {
+  @apply mb-1.5 text-md font-semibold text-ink;
+}
+.confirm-msg {
+  @apply text-sm text-ink-secondary;
+}
+.confirm-actions {
+  @apply flex justify-center gap-2.5;
+}
+.cbtn {
+  @apply cursor-pointer rounded-chip border-none px-6 py-2 text-sm transition-colors duration-fast;
+}
+.cbtn:focus-visible {
+  @apply focus-ring;
+}
+.cbtn-cancel {
+  @apply border border-line bg-surface text-ink-secondary;
+}
+.cbtn-cancel:hover {
+  @apply bg-surface-hover text-ink;
+}
+.cbtn-ok {
+  @apply bg-danger text-surface-elevated;
+}
+/* danger 没有加深态 token（原实现同样写死了一个更深的红）：用 color-mix 从
+   --danger 与 --bg 派生，深浅主题各自成立，且不引入硬编码色值。 */
+.cbtn-ok:hover {
+  background: color-mix(in srgb, var(--danger) 85%, var(--bg));
+}
+.cbtn-primary {
+  @apply bg-accent text-surface-elevated;
+}
+.cbtn-primary:hover {
+  @apply bg-accent-hover;
+}
+
+/* —— 备注弹窗 —— */
+.note-box {
+  @apply flex w-[360px] flex-col gap-3.5 rounded-panel border border-line bg-surface-elevated px-5 py-4.5 shadow-panel;
+}
+.note-close {
+  @apply cursor-pointer border-none bg-transparent p-0;
+}
+.note-close:focus-visible {
+  @apply focus-ring;
+}
+.note-input {
+  @apply rounded-chip border border-accent bg-surface px-3 py-2 text-base text-ink outline-none;
+}
+.note-input:focus-visible {
+  @apply focus-ring;
+}
+
+/* —— toast —— */
+/* Cmd+Q 防误触提示：底部居中悬浮，不拦截键鼠（pointer-events-none），警告色描边 */
+.cmdq-toast {
+  @apply pointer-events-none fixed bottom-5 left-1/2 z-[300] max-w-[calc(100%-40px)] -translate-x-1/2 whitespace-nowrap rounded-chip border border-warning bg-surface-elevated px-3.5 py-2 text-center text-xs text-ink shadow-card;
+}
+/* Emoji 复制 / 粘贴反馈 */
+.emoji-toast {
+  @apply pointer-events-none fixed bottom-10 left-1/2 z-[300] -translate-x-1/2 rounded-chip border border-line bg-surface-elevated px-4 py-2 text-base text-ink shadow-card;
+}
+
+/* —— Emoji 视图容器 ——
+   隐藏时保持在 paint 管线中（不能用 visibility:hidden / display:none！）：
+   visibility:hidden 会让 Chromium 退出该子树 paint pipeline，切回时要一次性
+   重绘 150+ emoji span，造成肉眼可见卡顿。opacity:0 + pointer-events:none 则
+   子树始终在管线内，切换只是合成层的透明度变化（GPU 完成）。 */
+.emoji-main {
+  @apply absolute inset-0 z-10 flex flex-col overflow-hidden;
+}
+.emoji-hidden {
+  @apply pointer-events-none z-0 opacity-0;
+}
+
+/* —— Vue <Transition name="fade"> ——
+   类名前缀由 name 决定，不能改；只重写内容（返回顶部 / 右键菜单 / 三类弹窗 /
+   两个 toast 共 6 处使用）。 */
+.fade-enter-active,
+.fade-leave-active {
+  @apply transition-opacity duration-base ease-out;
+}
+.fade-enter-from,
+.fade-leave-to {
+  @apply opacity-0;
+}
+
+/* —— 浅色主题下的 highlight.js 调色板覆盖 ——
+   App.vue 顶部 import 的是 github-dark；浅色底上必须换成 GitHub 官方浅色板，
+   否则代码 token 在浅色主题下几乎不可见。下方十六进制值属于 highlight.js 的
+   第三方语法配色（DESIGN.md §5：.hljs* 只能覆盖样式），不是设计色 token。
+   若要求 SFC 内零色值，可由 style.css 收编为 --hljs-* 变量（Lead 负责）。 */
 [data-theme="light"] .hljs { color: #24292e; background: transparent; }
 [data-theme="light"] .hljs-doctag,
 [data-theme="light"] .hljs-keyword,
@@ -1915,164 +2106,5 @@ html, body, #app {
 [data-theme="light"] .hljs-addition { color: #22863a; background-color: #f0fff4; }
 [data-theme="light"] .hljs-deletion { color: #b31d28; background-color: #ffeef0; }
 
-/* 图片纯预览（无边框） */
-.detail-img-only {
-  max-width: calc(100% - 32px); max-height: 80vh;
-  border-radius: 8px; object-fit: contain;
-  cursor: pointer;
-  box-shadow: 0 8px 30px rgba(0,0,0,.4);
-}
-
-/* 文件列表样式 */
-.file-list { display: flex; flex-direction: column; gap: 4px; }
-.file-with-thumb { display: flex; flex-direction: column; gap: 6px; }
-.file-row { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text); }
-.file-icon { color: var(--accent); flex-shrink: 0; }
-.file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.file-more { font-size: 11px; color: var(--text-muted); padding-left: 20px; }
-
-/* 右键菜单 */
-.ctx-mask { position: fixed; inset: 0; z-index: 180; }
-.ctx-menu {
-  position: fixed; z-index: 181;
-  background: var(--bg-elevated); border: 1px solid var(--border);
-  border-radius: 8px; padding: 4px 0;
-  min-width: 180px;
-  box-shadow: 0 6px 20px rgba(0,0,0,.3);
-}
-.ctx-menu button {
-  display: flex; align-items: center; gap: 8px;
-  width: 100%; background: transparent; border: none;
-  color: var(--text); padding: 7px 14px;
-  font-size: 13px; cursor: pointer; text-align: left;
-}
-.ctx-menu button:hover { background: var(--bg-hover); }
-.ctx-menu .ctx-danger { color: var(--danger); }
-.ctx-menu .ctx-danger:hover { background: rgba(239,68,68,.1); }
-.ctx-sep { height: 1px; background: var(--border); margin: 4px 8px; }
-
-/* Global scrollbar — bumped from 6px → 12px for the same reason as
-   EmojiPicker's `.ep-scroll`: 6px is too thin to grab reliably. We use
-   `background-clip: padding-box` + transparent border to inset the
-   visible thumb (~6px) inside a 12px hit-area, so the bar still looks
-   slim while being twice as easy to drag. On hover the inset shrinks
-   so the thumb feels "thicker" as a subtle affordance. */
-::-webkit-scrollbar { width: 12px; }
-::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb {
-  background: var(--scrollbar);
-  background-clip: padding-box;
-  border: 3px solid transparent;
-  border-radius: 6px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: var(--text-muted);
-  background-clip: padding-box;
-  border: 2px solid transparent;
-}
-
-/* 自定义确认弹窗 */
-.confirm-mask { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; z-index: 200; }
-.confirm-box {
-  background: var(--bg-elevated); border-radius: 12px; padding: 20px;
-  width: 320px; box-shadow: 0 8px 30px rgba(0,0,0,.3);
-  display: flex; flex-direction: column; gap: 14px;
-}
-.confirm-icon { color: var(--warning); display: flex; justify-content: center; }
-.confirm-body { text-align: center; }
-.confirm-title { font-size: 15px; font-weight: 600; color: var(--text); margin-bottom: 6px; }
-.confirm-msg { font-size: 13px; color: var(--text-secondary); }
-.confirm-actions { display: flex; gap: 10px; justify-content: center; }
-.cbtn { padding: 8px 24px; border-radius: 6px; font-size: 13px; cursor: pointer; border: none; transition: all .15s; }
-.cbtn-cancel { background: var(--bg); color: var(--text-secondary); border: 1px solid var(--border); }
-.cbtn-cancel:hover { background: var(--bg-hover); color: var(--text); }
-.cbtn-ok { background: var(--danger); color: #fff; }
-.cbtn-ok:hover { background: #dc2626; }
-.cbtn-primary { background: var(--accent); color: #fff; }
-.cbtn-primary:hover { background: var(--accent-hover); }
-
-/* 备注弹窗 */
-.note-box {
-  background: var(--bg-elevated); border-radius: 12px; padding: 18px 20px;
-  width: 360px; box-shadow: 0 8px 30px rgba(0,0,0,.3);
-  display: flex; flex-direction: column; gap: 14px;
-}
-.note-head { display: flex; justify-content: space-between; align-items: center; }
-.note-head span { font-size: 15px; font-weight: 600; color: var(--text); }
-.note-close { background: transparent; border: none; cursor: pointer; padding: 0; }
-.note-input {
-  background: var(--bg); border: 1.5px solid var(--accent); color: var(--text);
-  padding: 8px 12px; border-radius: 6px; font-size: 14px; outline: none;
-}
-
-/* 扩展功能：Cmd+Q 防误触 toast。
-   - 悬浮在面板底部居中，不阻塞键盘/鼠标操作（pointer-events:none）。
-   - 颜色用 --warning 强调"待确认"状态，与普通 saveMsg 区分。
-   - 与 .fade 过渡配合（Transition name="fade"）。 */
-.cmdq-toast {
-  position: fixed;
-  left: 50%;
-  bottom: 22px;
-  transform: translateX(-50%);
-  max-width: calc(100% - 40px);
-  padding: 8px 14px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--warning, #f59e0b);
-  border-radius: 8px;
-  color: var(--text);
-  font-size: 12.5px;
-  line-height: 1.4;
-  box-shadow: 0 6px 18px rgba(0,0,0,.25);
-  z-index: 300;
-  pointer-events: none;
-  white-space: nowrap;
-  text-align: center;
-}
-
-/* 内容区域容器：包含 list 和 emoji picker，用于绝对定位参照 */
-.content-area {
-  position: relative;
-  flex: 1;
-  overflow: hidden;
-}
-
-/* Emoji Picker 视图 */
-.emoji-main {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  z-index: 10;
-}
-/* 隐藏时保持在 paint 管线中（不能用 visibility:hidden！）
-   原因：visibility:hidden 会让 Chromium 退出该子树的 paint pipeline，
-   切回 visible 时要一次性重新 paint 全部 150+ emoji span，造成肉眼可见的卡顿。
-   用 opacity:0 + pointer-events:none 则子树一直在 paint 中，切换只是合成层
-   的透明度变化（GPU 搞定），切 tab 零成本。 */
-.emoji-main.emoji-hidden {
-  opacity: 0;
-  pointer-events: none;
-  z-index: -1;
-}
-
-/* Emoji 复制成功 Toast */
-.emoji-toast {
-  position: fixed;
-  bottom: 40px;
-  left: 50%;
-  transform: translateX(-50%);
-  background: var(--bg-elevated);
-  border: 1px solid var(--border);
-  color: var(--text);
-  padding: 8px 16px;
-  border-radius: 8px;
-  font-size: 14px;
-  box-shadow: 0 4px 12px rgba(0,0,0,.3);
-  z-index: 300;
-  pointer-events: none;
-}
+/* 滚动条已统一收口到 src/style.css（全局统一命中区与内缩 thumb），此处不再覆盖 */
 </style>

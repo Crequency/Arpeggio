@@ -402,7 +402,7 @@ onMounted(load)
 
 <template>
   <div class="pref">
-    <div class="pref-titlebar drag-region">
+    <div class="drag-region pref-titlebar">
       <SettingsIcon :size="14" class="titlebar-icon" />
       <span class="titlebar-text">{{ t('settings') }}</span>
       <button class="titlebar-close" @click="emit('close')" :title="t('closeSettings')">
@@ -429,26 +429,26 @@ onMounted(load)
         <div class="section-card">
           <div class="card-row">
             <span>{{ t('launchOnLogin') }}</span>
-            <label class="toggle"><input type="checkbox" v-model="form.autoStart" /><span class="slider"></span></label>
+            <label class="tgl"><input type="checkbox" v-model="form.autoStart" /><span class="tgl-slider"></span></label>
           </div>
           <div class="card-row">
-            <div>
+            <div class="row-label">
               <span>{{ t('silentStart') }}</span>
               <p class="desc-inline">{{ t('silentStartDesc') }}</p>
             </div>
-            <label class="toggle"><input type="checkbox" v-model="form.silentStart" /><span class="slider"></span></label>
+            <label class="tgl"><input type="checkbox" v-model="form.silentStart" /><span class="tgl-slider"></span></label>
           </div>
           <div class="card-row">
-            <div>
+            <div class="row-label">
               <span>{{ t('showTrayIcon') }}</span>
             </div>
-            <label class="toggle"><input type="checkbox" v-model="form.showTrayIcon" /><span class="slider"></span></label>
+            <label class="tgl"><input type="checkbox" v-model="form.showTrayIcon" /><span class="tgl-slider"></span></label>
           </div>
           <div class="card-row">
-            <div>
+            <div class="row-label">
               <span>{{ t('showTaskbarIcon') }}</span>
             </div>
-            <label class="toggle"><input type="checkbox" v-model="form.showTaskbarIcon" /><span class="slider"></span></label>
+            <label class="tgl"><input type="checkbox" v-model="form.showTaskbarIcon" /><span class="tgl-slider"></span></label>
           </div>
         </div>
 
@@ -498,7 +498,7 @@ onMounted(load)
           </div>
         </div>
 
-        <span v-if="saveMsg" class="save-msg floating">{{ saveMsg }}</span>
+        <span v-if="saveMsg" class="save-msg toast">{{ saveMsg }}</span>
       </div>
 
       <!-- 剪贴板 -->
@@ -517,7 +517,7 @@ onMounted(load)
         <div class="section-title">{{ t('windowSettings') }}</div>
         <div class="section-card">
           <div class="card-row">
-            <div>
+            <div class="row-label">
               <span>{{ t('windowPosition') }}</span>
             </div>
             <div class="seg-ctrl compact">
@@ -527,23 +527,23 @@ onMounted(load)
             </div>
           </div>
           <div class="card-row">
-            <div>
+            <div class="row-label">
               <span>{{ t('scrollTopOnShow') }}</span>
               <p class="desc-inline">{{ t('scrollTopOnShowDesc') }}</p>
             </div>
-            <label class="toggle"><input type="checkbox" v-model="form.scrollTopOnShow" /><span class="slider"></span></label>
+            <label class="tgl"><input type="checkbox" v-model="form.scrollTopOnShow" /><span class="tgl-slider"></span></label>
           </div>
           <div class="card-row">
             <span>{{ t('resetFilterOnShow') }}</span>
-            <label class="toggle"><input type="checkbox" v-model="form.resetFilterOnShow" /><span class="slider"></span></label>
+            <label class="tgl"><input type="checkbox" v-model="form.resetFilterOnShow" /><span class="tgl-slider"></span></label>
           </div>
           <div class="card-row">
             <span>{{ t('clearSearchOnShow') }}</span>
-            <label class="toggle"><input type="checkbox" v-model="form.clearSearchOnShow" /><span class="slider"></span></label>
+            <label class="tgl"><input type="checkbox" v-model="form.clearSearchOnShow" /><span class="tgl-slider"></span></label>
           </div>
         </div>
 
-        <span v-if="saveMsg" class="save-msg floating">{{ saveMsg }}</span>
+        <span v-if="saveMsg" class="save-msg toast">{{ saveMsg }}</span>
       </div>
 
       <!-- 快捷键 -->
@@ -551,14 +551,14 @@ onMounted(load)
         <div class="section-title">{{ t('shortcutTitle') }}</div>
         <div class="section-card">
           <div class="card-row">
-            <div>
+            <div class="row-label">
               <span>{{ t('togglePanel') }}</span>
               <p class="desc-inline">{{ t('shortcutDesc') }}</p>
             </div>
             <div class="hotkey-recorder" :class="{ recording }"
               tabindex="0" @click="startRecording" @keydown="recording && onRecordKey($event)"
               @blur="recording = false">
-              <span v-if="recording" class="rec-hint">{{ t('pressCombo') }}</span>
+              <span v-if="recording" class="rec-hint animate-pulse-soft">{{ t('pressCombo') }}</span>
               <span v-else class="hotkey-display">{{ hotkeyDisplay }}</span>
             </div>
           </div>
@@ -567,11 +567,11 @@ onMounted(load)
         <div class="section-title">{{ t('switchTabTitle') }}</div>
         <div class="section-card">
           <div class="card-row">
-            <div>
+            <div class="row-label">
               <span>{{ t('tabHotkeysEnabled') }}</span>
               <p class="desc-inline">{{ t('switchTabDesc') }}</p>
             </div>
-            <label class="toggle"><input type="checkbox" v-model="form.tabHotkeysEnabled" /><span class="slider"></span></label>
+            <label class="tgl"><input type="checkbox" v-model="form.tabHotkeysEnabled" /><span class="tgl-slider"></span></label>
           </div>
           <div v-for="s in tabShortcuts" :key="s.label" class="card-row" :class="{ disabled: !form.tabHotkeysEnabled }">
             <div class="tab-shortcut-label">
@@ -605,7 +605,7 @@ onMounted(load)
           </div>
         </div>
 
-        <span v-if="saveMsg" class="save-msg floating">{{ saveMsg }}</span>
+        <span v-if="saveMsg" class="save-msg toast">{{ saveMsg }}</span>
       </div>
 
       <!-- 数据管理 -->
@@ -650,7 +650,7 @@ onMounted(load)
         <div class="section-title">{{ t('importExport') }}</div>
         <div class="section-card">
           <div class="card-row">
-            <div>
+            <div class="row-label">
               <span>{{ t('exportData') }}</span>
               <p class="desc-inline">{{ t('exportDesc') }}</p>
             </div>
@@ -660,7 +660,7 @@ onMounted(load)
             </button>
           </div>
           <div class="card-row disabled">
-            <div>
+            <div class="row-label">
               <span>{{ t('importData') }}</span>
               <p class="desc-inline">{{ t('importDesc') }}</p>
             </div>
@@ -675,7 +675,7 @@ onMounted(load)
           </button>
         </div>
 
-        <span v-if="saveMsg" class="save-msg floating">{{ saveMsg }}</span>
+        <span v-if="saveMsg" class="save-msg toast">{{ saveMsg }}</span>
       </div>
 
       <!-- 扩展功能：包含跨平台的 Emoji 区块和仅 macOS 的 Cmd+Q 区块。 -->
@@ -686,18 +686,18 @@ onMounted(load)
         </div>
         <div class="section-card">
           <div class="card-row">
-            <div>
+            <div class="row-label">
               <span>{{ t('extEmojiEnabled') }}</span>
               <p class="desc-inline">{{ t('extEmojiEnabledDesc') }}</p>
             </div>
-            <label class="toggle"><input type="checkbox" v-model="form.emojiEnabled" /><span class="slider"></span></label>
+            <label class="tgl"><input type="checkbox" v-model="form.emojiEnabled" /><span class="tgl-slider"></span></label>
           </div>
           <div class="card-row" :class="{ disabled: !form.emojiEnabled }">
-            <div>
+            <div class="row-label">
               <span>{{ t('extEmojiFull') }}</span>
               <p class="desc-inline">{{ t('extEmojiFullDesc') }}</p>
             </div>
-            <label class="toggle"><input type="checkbox" v-model="form.extendedEmoji" /><span class="slider"></span></label>
+            <label class="tgl"><input type="checkbox" v-model="form.extendedEmoji" /><span class="tgl-slider"></span></label>
           </div>
         </div>
 
@@ -709,7 +709,7 @@ onMounted(load)
               <p class="desc-inline">{{ t('cmdQDesc') }}</p>
             </div>
             <div class="card-row">
-              <div>
+              <div class="row-label">
                 <span>{{ t('cmdQBehavior') }}</span>
                 <p class="desc-inline">
                   <template v-if="form.cmdQBehavior === 'default'">{{ t('cmdQDefaultDesc') }}</template>
@@ -739,7 +739,7 @@ onMounted(load)
           </div>
         </template>
 
-        <span v-if="saveMsg" class="save-msg floating">{{ saveMsg }}</span>
+        <span v-if="saveMsg" class="save-msg toast">{{ saveMsg }}</span>
       </div>
 
       <!-- 关于 -->
@@ -796,346 +796,419 @@ onMounted(load)
 </template>
 
 <style scoped>
+/* ==========================================================================
+   设置页：组件专属样式
+   --------------------------------------------------------------------------
+   设计语言：音乐意象（琶音）· 克制为先。
+   规则：
+   - 颜色/圆角/字号/动效一律取自 DESIGN.md 第 2 节 token，不写死色值
+   - 不使用透明度修饰符（颜色是 hex 变量，bg-accent/50 会生成无效值）
+   - 布局/间距等一次性样式直接写在模板 utility 上；下列 class 是「被多处复用」
+     或「需要状态 / 后代 / 伪元素联动」的组件部件，用「普通规则 + @apply」表达。
+     注意：SFC 的 style 块内不能写 @layer —— 文件内没有 @tailwind 指令时，
+     Tailwind 3.4 会对孤立的 @layer 直接抛错（@layer 只用于 src/style.css）
+   - :deep() 用于必须穿透选择器（表单控件原生样式、子元素伪元素），
+     Tailwind 的 @apply 无法表达这些选择器
+   ========================================================================== */
+/* —— 外壳 —— */
 .pref {
-  display: flex; flex-direction: column; height: 100%; background: var(--bg);
+  @apply flex h-full flex-col bg-surface;
 }
-
+/* 标题栏拖拽行为仍由全局 style.css 的 .drag-region 提供（--wails-draggable） */
 .pref-titlebar {
-  display: flex; align-items: center; gap: 8px;
-  height: 36px; padding: 0 12px;
-  background: var(--bg-sidebar);
-  border-bottom: 1px solid var(--bg-elevated);
-  flex-shrink: 0; user-select: none;
+  @apply flex h-9 flex-shrink-0 items-center gap-2 border-b border-surface-elevated bg-surface-sidebar px-3 select-none;
 }
-/* 原先 Mac 下给红黄绿按钮预留 80px 并隐藏自定义关闭按钮；
-   traffic lights 已统一隐藏，关闭按钮在所有平台一致显示。 */
-.titlebar-icon { color: var(--text-muted); }
-.titlebar-text { font-size: 13px; color: var(--text-secondary); flex: 1; }
+.titlebar-icon {
+  @apply text-ink-muted;
+}
+.titlebar-text {
+  @apply flex-1 text-sm text-ink-secondary;
+}
+/* 关闭按钮：hover 用 danger 表示「关闭/危险」，
+   原先的 #e81123 属 Windows 系统红，不在 token 表内，按 token 化要求收敛为 danger */
 .titlebar-close {
-  width: 28px; height: 28px; border-radius: 6px;
-  background: transparent; border: none; color: var(--text-secondary);
-  cursor: pointer; display: flex; align-items: center; justify-content: center;
-  transition: all .15s;
-  --wails-draggable: no-drag; -webkit-app-region: no-drag;
+  @apply no-drag flex h-7 w-7 cursor-pointer items-center justify-center rounded-chip border-none bg-transparent text-ink-secondary transition-colors duration-fast;
 }
-.titlebar-close:hover { background: #e81123; color: #fff; }
+.titlebar-close:hover {
+  @apply bg-danger text-white;
+}
 
-.pref-body { display: flex; flex: 1; overflow: hidden; }
+.pref-body {
+  @apply flex flex-1 overflow-hidden;
+}
 
+/* —— 左侧分类导航 —— */
 .pref-nav {
-  width: 120px; flex-shrink: 0;
-  background: var(--bg-sidebar);
-  border-right: 1px solid var(--bg-elevated);
-  padding: 10px 0; overflow-y: auto;
+  @apply w-[120px] flex-shrink-0 overflow-y-auto border-r border-surface-elevated bg-surface-sidebar py-2.5;
 }
-.nav-list { display: flex; flex-direction: column; gap: 2px; padding: 0 4px; }
+.nav-list {
+  @apply flex flex-col gap-0.5 px-1;
+}
 .nav-item {
-  display: flex; align-items: center; gap: 6px;
-  background: transparent; border: none; color: var(--text-secondary);
-  padding: 8px 10px; border-radius: 6px; cursor: pointer;
-  font-size: 13px; line-height: 20px; text-align: left; transition: all .12s;
-  --wails-draggable: no-drag; -webkit-app-region: no-drag;
+  @apply no-drag flex cursor-pointer items-center gap-1.5 rounded-chip border-none bg-transparent px-2.5 py-2 text-left text-sm leading-5 text-ink-secondary transition-colors duration-fast;
 }
-.nav-item:hover { background: var(--bg-elevated); color: var(--text); }
-.nav-item.active { background: var(--accent); color: #fff; }
+.nav-item:hover {
+  @apply bg-surface-elevated text-ink;
+}
+/* 选中态：主强调色块（判定条件由模板的 :class 提供，此处只负责外观） */
+.nav-item.active {
+  @apply bg-accent text-white;
+}
 
+/* —— 右侧内容区 —— */
 .pref-content {
-  flex: 1; overflow-y: auto; padding: 16px 14px; text-align: left;
+  @apply flex-1 overflow-y-auto px-3.5 py-4 text-left;
 }
-.panel h2 {
-  font-size: 16px; font-weight: 600; color: var(--text);
-  margin: 0 0 20px; padding-bottom: 10px;
-  border-bottom: 1px solid var(--bg-elevated);
+.section-title {
+  @apply m-0 mb-2 mt-4 flex items-center gap-1.5 text-sm font-semibold text-accent;
+}
+.section-title:first-child {
+  @apply mt-0;
+}
+.section-card {
+  @apply mb-1.5 overflow-hidden rounded-item border border-line-light bg-surface-elevated;
+}
+.card-row {
+  @apply flex items-center justify-between gap-2 border-b border-line-light px-3.5 py-3 text-sm text-ink;
+}
+.card-row:last-child {
+  @apply border-b-0;
+}
+/* 整行禁用（扩展项联动关闭） */
+.card-row.disabled {
+  @apply pointer-events-none opacity-45;
+}
+/* 说明文字独占一行 */
+.card-row.stack {
+  @apply block;
+}
+/* 行内左侧标签块（原 `.card-row > div:not([class])` 的显式化） */
+.row-label {
+  @apply flex min-w-0 flex-col gap-0.5;
+}
+.card-row.stack .desc-inline {
+  @apply text-xs leading-relaxed text-ink-secondary;
+}
+.desc-inline {
+  @apply m-0 text-2xs text-ink-muted;
+}
+/* 数据目录路径：长路径横向滚动，不换行 */
+.card-row .path {
+  @apply ml-2.5 min-w-0 flex-1 overflow-x-auto overflow-y-hidden whitespace-nowrap text-right font-mono text-xs text-ink-secondary;
 }
 
-.field { margin-bottom: 18px; }
-.field label {
-  display: flex; align-items: center; gap: 6px;
-  font-size: 13px; color: var(--text-secondary); margin-bottom: 6px; font-weight: 500;
+/* 数字输入 + 单位 */
+.input-group {
+  @apply flex items-center gap-2;
 }
-.field select {
-  background: var(--bg-elevated); border: 1px solid var(--border); color: var(--text);
-  padding: 6px 10px; border-radius: 6px; font-size: 13px; outline: none;
+.unit {
+  @apply text-xs text-ink-muted;
 }
-.field select:focus { border-color: var(--accent); }
-.desc { font-size: 12px; color: var(--text-muted); margin: 4px 0 8px; line-height: 1.5; text-align: left; }
-.path { font-size: 12px; background: var(--bg-elevated); padding: 5px 10px; border-radius: 4px; color: var(--text-secondary); display: inline-block; text-align: left; }
+.path {
+  @apply inline-block rounded-chip bg-surface-elevated px-2.5 py-1 text-left text-xs text-ink-secondary;
+}
+/* 表单控件：原生控件样式（含 :focus / 数字微调箭头）只能用后代选择器表达 */
+.input-group :deep(input),
+.input-group :deep(select) {
+  @apply w-[100px] rounded-chip border border-line bg-surface-elevated px-2.5 py-1.5 text-sm text-ink outline-none transition-colors duration-fast;
+}
+.input-group :deep(input:focus),
+.input-group :deep(select:focus) {
+  @apply border-accent focus-ring;
+}
 
-.input-group { display: flex; align-items: center; gap: 8px; }
-.input-group input {
-  width: 100px; background: var(--bg-elevated); border: 1px solid var(--border);
-  color: var(--text); padding: 6px 10px; border-radius: 6px; font-size: 13px; outline: none;
+/* —— 开关（模板结构 .tgl > input[checkbox] + .tgl-slider 保持不变）——
+   选中态用兄弟选择器，语义与改造前一致：input:checked + slider */
+.tgl {
+  @apply relative h-[22px] w-10 flex-shrink-0;
 }
-.input-group input:focus { border-color: var(--accent); }
-.unit { font-size: 12px; color: var(--text-muted); }
-
-.check {
-  display: flex; align-items: center; gap: 8px;
-  margin-bottom: 10px; font-size: 13px; color: var(--text); cursor: pointer;
+.tgl :deep(input) {
+  @apply h-0 w-0 opacity-0;
 }
-.check input { cursor: pointer; }
-
-.btn-primary {
-  display: inline-flex; align-items: center; gap: 6px;
-  background: var(--accent); border: none; color: #fff;
-  padding: 8px 18px; border-radius: 6px; cursor: pointer;
-  font-size: 13px; margin-top: 10px; transition: background .15s;
+.tgl-slider {
+  @apply absolute inset-0 cursor-pointer rounded-pill bg-line transition-colors duration-base;
 }
-.btn-primary:hover { background: var(--accent-hover); }
-.btn-primary:disabled { opacity: .6; cursor: not-allowed; }
+/* 白色滑块：中性色，深浅两套主题下都可读（track 选中态为 accent） */
+.tgl-slider::before {
+  content: '';
+  @apply absolute bottom-[3px] left-[3px] h-4 w-4 rounded-pill bg-white transition-transform duration-base;
+}
+.tgl :deep(input:checked) + .tgl-slider {
+  @apply bg-accent;
+}
+.tgl :deep(input:checked) + .tgl-slider::before {
+  transform: translateX(18px);
+}
+.tgl :deep(input:focus-visible) + .tgl-slider {
+  @apply ring-2 ring-accent ring-offset-1 ring-offset-surface;
+}
 
+/* —— 分段控件 ——
+   选中态 .active 由模板 :class 提供，判定条件未改动 */
+.seg-ctrl {
+  @apply inline-flex flex-shrink-0 overflow-hidden rounded-chip border border-line bg-surface whitespace-nowrap;
+}
+.seg-ctrl button {
+  @apply cursor-pointer border-none bg-transparent px-4 py-1.5 text-sm whitespace-nowrap text-ink-secondary transition-colors duration-fast;
+}
+.seg-ctrl button:not(:last-child) {
+  @apply border-r border-line;
+}
+.seg-ctrl button.active {
+  @apply bg-accent text-white;
+}
+.seg-ctrl button:hover:not(.active) {
+  @apply bg-surface-hover;
+}
+.seg-ctrl button:focus-visible {
+  @apply focus-ring;
+}
+/* 紧凑尺寸（原 .seg-sm / .compact 合并为同一套紧凑刻度） */
+.seg-ctrl.seg-sm button,
+.seg-ctrl.compact button {
+  @apply px-2.5 py-1 text-xs;
+}
+
+/* —— 按钮 —— */
 .btn-outline {
-  display: inline-flex; align-items: center; gap: 6px;
-  background: transparent; border: 1px solid var(--border); color: var(--text);
-  padding: 7px 14px; border-radius: 6px; cursor: pointer; font-size: 13px;
-  white-space: nowrap; flex-shrink: 0;
+  @apply inline-flex flex-shrink-0 cursor-pointer items-center gap-1.5 rounded-chip border border-line bg-transparent px-3.5 py-1.5 text-sm whitespace-nowrap text-ink transition-colors duration-fast;
 }
-.btn-outline:hover { background: var(--bg-elevated); }
-.btn-outline.btn-sm { padding: 4px 10px; font-size: 12px; border-radius: 5px; }
-.check-update-row { display: flex; align-items: center; gap: 8px; }
-.check-update-msg { font-size: 12px; color: var(--text-secondary); min-width: 80px; text-align: right; white-space: nowrap; }
-.check-update-msg.has-update { color: var(--warning); font-weight: 500; }
-
+.btn-outline:hover {
+  @apply bg-surface-elevated;
+}
+.btn-outline:focus-visible {
+  @apply focus-ring;
+}
+.btn-outline:disabled {
+  @apply cursor-not-allowed opacity-60;
+}
+.btn-outline.btn-sm {
+  @apply px-2.5 py-1 text-xs;
+}
 .btn-danger {
-  display: inline-flex; align-items: center; gap: 6px;
-  background: transparent; border: 1px solid var(--danger); color: var(--danger);
-  padding: 7px 14px; border-radius: 6px; cursor: pointer; font-size: 13px;
+  @apply inline-flex cursor-pointer items-center gap-1.5 rounded-chip border border-danger bg-transparent px-3.5 py-1.5 text-sm text-danger transition-colors duration-fast;
 }
-.btn-danger:hover { background: rgba(239,68,68,.1); }
+/* 危险按钮的悬停底色：token 表未提供 danger 的半透明底，
+   这里用 color-mix 由 danger token 派生（依然只有 token 里的色值） */
+.btn-danger:hover {
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+.btn-danger:focus-visible {
+  @apply focus-ring;
+}
+.btn-link {
+  @apply cursor-pointer border-none bg-transparent p-0 text-xs text-accent underline transition-colors duration-fast;
+}
+.btn-link:hover {
+  @apply text-accent-hover;
+}
 
-.save-msg { font-size: 12px; color: var(--success); margin-left: 10px; }
-.save-msg.floating {
-  position: fixed; right: 18px; bottom: 14px;
-  background: var(--bg-elevated); border: 1px solid var(--border);
-  padding: 6px 12px; border-radius: 8px;
-  box-shadow: 0 4px 12px rgba(0,0,0,.12);
-  margin-left: 0; z-index: 20;
-  animation: save-pop .18s ease-out;
+/* —— 检查更新 —— */
+.check-update-row {
+  @apply flex items-center gap-2;
 }
+.check-update-msg {
+  @apply min-w-20 text-right text-xs whitespace-nowrap text-ink-secondary;
+}
+/* 有新版：warning 状态色（模板 :class 判定未改动） */
+.check-update-msg.has-update {
+  @apply font-medium text-warning;
+}
+
+/* —— 保存提示 —— */
+.save-msg {
+  @apply ml-2.5 text-xs text-success;
+}
+.toast {
+  @apply fixed bottom-3.5 right-4.5 z-20 m-0 rounded-chip border border-line bg-surface-elevated px-3 py-1.5 shadow-card;
+  animation: save-pop var(--dur-base) var(--ease-out) both;
+}
+
+/* —— 快捷键录入框 ——
+   固定宽高（非 min-*），保证默认态 / 录制态 / 长组合态三态尺寸完全一致，
+   避免点击后行高变化导致整页跳动 */
+.hotkey-recorder {
+  @apply box-border inline-flex h-10 w-40 cursor-pointer items-center justify-center gap-2.5 rounded-chip border-2 border-accent bg-surface-elevated px-3.5 py-0 outline-none transition-colors duration-base select-none;
+  margin-top: 4px;
+  /* 同色 inset 描边：抵消蓝色饱和度低于录制橙色带来的「边框偏细」错觉，
+     让默认态与录制态感知粗度一致（原设计注释保留） */
+  box-shadow: inset 0 0 0 0.5px var(--accent);
+}
+.hotkey-recorder:hover {
+  @apply border-accent-hover;
+  background: color-mix(in srgb, var(--accent) 8%, var(--bg-elevated));
+  box-shadow: inset 0 0 0 0.5px var(--accent-hover);
+}
+.hotkey-recorder:focus-visible {
+  @apply focus-ring;
+}
+/* 录制态：warning 表示「正在监听按键」（模板 :class 判定未改动） */
+.hotkey-recorder.recording {
+  @apply border-warning bg-surface-elevated;
+  box-shadow: inset 0 0 0 0.5px var(--warning);
+}
+.hotkey-recorder.recording .hotkey-display {
+  @apply text-warning;
+}
+.hotkey-display {
+  @apply font-mono text-xs font-semibold tracking-wider whitespace-nowrap text-accent;
+}
+.rec-hint {
+  @apply text-xs whitespace-nowrap text-warning;
+}
+
+/* —— 只读快捷键徽章（kbd 键帽）—— */
+.tab-shortcut-label {
+  @apply flex items-center gap-2 text-sm text-ink;
+}
+.app-shortcut-label {
+  @apply min-w-0 flex-auto text-sm leading-relaxed text-ink-muted;
+}
+.kbd-group {
+  @apply inline-flex flex-none flex-nowrap items-center justify-end gap-1.5;
+}
+.kbd {
+  @apply inline-block min-w-[22px] rounded-chip border border-line border-b-2 bg-surface px-2 py-0.5 text-center font-mono text-2xs font-semibold leading-snug whitespace-nowrap text-ink;
+}
+.kbd-sep {
+  @apply text-2xs text-ink-muted select-none;
+}
+
+/* —— 状态标签 —— */
+.badge {
+  @apply rounded-pill bg-line px-2 py-0.5 text-2xs text-ink-muted;
+}
+
+/* —— 危险操作区 —— */
+.danger-zone {
+  @apply mt-4.5 flex justify-center;
+}
+
+/* —— 关于页 —— */
+.about-card {
+  @apply mb-4 flex items-center gap-3.5 rounded-item bg-surface-elevated p-4;
+}
+.about-logo {
+  @apply h-12 w-12 flex-shrink-0 rounded-chip object-cover;
+}
+.about-info {
+  @apply text-left;
+}
+.about-name {
+  @apply text-lg font-semibold text-ink;
+}
+.about-ver {
+  @apply mt-0.5 text-xs text-ink-muted;
+}
+.about-desc {
+  @apply mb-4 text-sm leading-relaxed text-ink-secondary;
+}
+.about-desc p {
+  @apply my-1;
+}
+.about-links {
+  @apply border-t border-surface-elevated pt-3;
+}
+.about-link {
+  @apply text-accent no-underline transition-colors duration-fast;
+}
+.about-link:hover {
+  @apply underline;
+}
+.about-diag {
+  @apply mt-4 flex flex-wrap items-center gap-2.5 border-t border-surface-elevated pt-3;
+}
+.about-diag-info {
+  @apply flex min-w-0 flex-1 flex-col gap-0.5;
+}
+.about-diag-title {
+  @apply text-sm text-ink;
+}
+.about-diag-desc {
+  @apply text-2xs text-ink-muted;
+}
+.diag-msg {
+  @apply w-full break-all text-2xs text-ink-secondary;
+}
+.diag-msg-error {
+  @apply text-danger;
+}
+.link-row {
+  @apply flex gap-3 py-1.5 text-sm;
+}
+.link-label {
+  @apply min-w-[70px] text-ink-muted;
+}
+.link-row span:last-child,
+.link-row code {
+  @apply text-ink-secondary;
+}
+.link-row code {
+  @apply rounded-chip bg-surface-elevated px-1.5 py-0.5 text-xs;
+}
+
+/* —— 确认弹窗（与 App.vue 的弹窗对齐，保持跨视图一致）——
+   <Transition name="fade"> 的名字与类名前缀保持不变 */
+/* 遮罩：统一使用插件类 .scrim（底色取 src/style.css 的 --mask 令牌，随主题自适应），
+   与 App.vue 的 .detail-mask/.confirm-mask 完全一致。 */
+.confirm-mask {
+  @apply scrim fixed inset-0 z-50 flex items-center justify-center;
+}
+.confirm-box {
+  @apply flex w-80 flex-col gap-3.5 rounded-panel border border-line bg-surface-elevated p-5 shadow-panel;
+}
+.confirm-icon {
+  @apply flex justify-center text-warning;
+}
+.confirm-body {
+  @apply text-center;
+}
+.confirm-title {
+  @apply mb-1.5 text-md font-semibold text-ink;
+}
+.confirm-msg {
+  @apply text-sm text-ink-secondary;
+}
+.confirm-actions {
+  @apply flex justify-center gap-2.5;
+}
+.cbtn {
+  @apply cursor-pointer rounded-chip border-none px-6 py-2 text-sm transition-colors duration-fast;
+}
+.cbtn-cancel {
+  @apply border border-line bg-surface text-ink-secondary;
+}
+.cbtn-cancel:hover {
+  @apply bg-surface-hover text-ink;
+}
+.cbtn-ok {
+  @apply bg-danger text-white;
+}
+/* danger 的加深态 token 表未提供，用 color-mix 从 danger token 派生：
+   0.85 danger + 0.15 底色 ＝ danger-hover 等效色（与 App.vue 的 .cbtn-ok:hover 写法一致） */
+.cbtn-ok:hover {
+  background: color-mix(in srgb, var(--danger) 85%, var(--bg));
+}
+
+/* —— 动效 ——
+   关键帧名字（save-pop / pulse）可能被模板或 JS 引用，保持不变，只重写内容。
+   - save-pop 由 .toast 使用，时长/缓动取自 token（--dur-base / --ease-out）
+   - pulse 与 tailwind.config.js 的 pulse-soft 同名同形，录制提示改用共享的
+     `animate-pulse-soft` 工具类（时长来自 token），故此处保留同名关键帧以防
+     其它地方按名字引用 */
 @keyframes save-pop {
   from { opacity: 0; transform: translateY(4px); }
   to   { opacity: 1; transform: translateY(0); }
 }
-
-/* 可编辑快捷键录制框：用 accent 蓝色边框 + 蓝字，明确"可点击修改"。
-   与下方只读快捷键（黑字灰边）形成视觉区分。
-   注：默认蓝态与录制橙态都使用 2px 边框；为抵消蓝色饱和度低于橙色带来的"边框看起来偏细"
-   的视觉错觉，额外叠一层同色 inset shadow，让两态感知粗度一致。 */
-.hotkey-recorder {
-  display: inline-flex; align-items: center; justify-content: center; gap: 10px;
-  /* 固定宽高（非 min-*），保证三态尺寸完全一致：
-     - 默认态 "Alt + `"（短）
-     - 录制态 "Press shortcut..."（长，且 .rec-hint 带 pulse 动画）
-     - 长组合态 "Ctrl + Shift + Alt + V"（更长）
-     宽 160px 容下常见提示文案与 4 键组合；高 40px 与下方 toggle 开关行视觉等高，
-     防止点击后内容微小行高差导致整页内容跳动。
-     box-sizing: border-box 保证 2px 边框不会让总尺寸变成 164×44。 */
-  width: 160px;
-  height: 40px;
-  box-sizing: border-box;
-  padding: 0 14px; margin-top: 4px;
-  background: var(--bg-elevated);
-  border: 2px solid var(--accent);
-  box-shadow: inset 0 0 0 0.5px var(--accent);
-  border-radius: 8px; cursor: pointer; transition: all .2s; outline: none;
-  user-select: none;
-}
-.hotkey-recorder:hover {
-  background: color-mix(in srgb, var(--accent) 8%, var(--bg-elevated));
-  border-color: var(--accent-hover);
-  box-shadow: inset 0 0 0 0.5px var(--accent-hover);
-}
-.hotkey-recorder.recording {
-  border-color: var(--warning);
-  background: var(--bg-elevated);
-  box-shadow: inset 0 0 0 0.5px var(--warning);
-}
-.hotkey-recorder.recording .hotkey-display { color: var(--warning); }
-.hotkey-display {
-  font-size: 12px; font-weight: 600;
-  color: var(--accent);
-  font-family: 'SF Mono', 'Consolas', monospace; letter-spacing: 1px;
-  white-space: nowrap;
-}
-.tab-shortcut-label {
-  display: flex; align-items: center; gap: 8px;
-  font-size: 13px; color: var(--text);
-}
-
-/* 只读快捷键徽章：用于「切换分类（Alt+1..6）」「应用内快捷键」等所有不可修改的展示。
-   与可编辑的 .hotkey-recorder（蓝边蓝字）形成对比，统一弱化为浅色 kbd 风格。
-   - 单键：小圆角 + 浅边框 + 双层下边框模拟实体键
-   - 多键：以 / 分隔，紧凑居右 */
-.app-shortcut-label {
-  font-size: 13px; color: var(--text-muted);
-  /* 允许文案在键帽组占用空间后自适应换行，避免把键帽挤到下一行 */
-  flex: 1 1 auto; min-width: 0; line-height: 1.5;
-}
-.kbd-group {
-  display: inline-flex; align-items: center; gap: 6px;
-  /* 键帽组作为整体不收缩、不换行——宁可让左侧文案换行，也要保证多个键帽横排 */
-  flex: 0 0 auto; flex-wrap: nowrap; justify-content: flex-end;
-}
-.kbd {
-  display: inline-block;
-  min-width: 22px;
-  padding: 2px 8px;
-  font-size: 11px; font-weight: 600;
-  font-family: 'SF Mono', 'Consolas', monospace;
-  color: var(--text);
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-bottom-width: 2px;
-  border-radius: 4px;
-  line-height: 1.4;
-  text-align: center;
-  white-space: nowrap;
-}
-.kbd-sep { font-size: 11px; color: var(--text-muted); user-select: none; }
-.rec-hint { font-size: 12px; color: var(--warning); animation: pulse 1s infinite; white-space: nowrap; }
-.rec-label { font-size: 11px; color: var(--text-muted); margin-left: auto; }
 @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: .5; } }
 
-.about-card {
-  display: flex; align-items: center; gap: 14px;
-  padding: 16px; background: var(--bg-elevated); border-radius: 10px; margin-bottom: 16px;
+/* Vue <Transition name="fade"> 生成的类名前缀不能改 */
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity var(--dur-fast) var(--ease-out);
 }
-.about-logo {
-  width: 48px; height: 48px; border-radius: 12px;
-  object-fit: cover; flex-shrink: 0;
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
 }
-.about-info { text-align: left; }
-.about-name { font-size: 16px; font-weight: 600; color: var(--text); }
-.about-ver { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
-.about-desc { font-size: 13px; color: var(--text-secondary); line-height: 1.6; margin-bottom: 16px; }
-.about-desc p { margin: 4px 0; }
-.about-links { border-top: 1px solid var(--bg-elevated); padding-top: 12px; }
-.about-link { color: var(--accent); text-decoration: none; }
-.about-link:hover { text-decoration: underline; }
-.about-diag {
-  margin-top: 16px; padding-top: 12px;
-  border-top: 1px solid var(--bg-elevated);
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-}
-.about-diag-info { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
-.about-diag-title { font-size: 13px; color: var(--text); }
-.about-diag-desc { font-size: 11px; color: var(--text-muted); }
-.diag-msg {
-  width: 100%; font-size: 11px; color: var(--text-secondary);
-  word-break: break-all;
-}
-.diag-msg-error { color: var(--danger, #e05c5c); }
-.about-update {
-  margin-top: 16px; padding-top: 12px;
-  border-top: 1px solid var(--bg-elevated);
-  display: flex; align-items: center; justify-content: center; gap: 10px; flex-wrap: wrap;
-}
-.about-update .btn-outline { min-width: 100px; justify-content: center; }
-.update-msg { font-size: 12px; color: var(--text-secondary); display: inline-flex; align-items: center; gap: 8px; }
-.update-msg.has-update { color: var(--warning); font-weight: 500; }
-.btn-link {
-  background: none; border: none; padding: 0;
-  color: var(--accent); cursor: pointer; font-size: 12px; text-decoration: underline;
-}
-.btn-link:hover { color: var(--accent-hover); }
-.link-row {
-  display: flex; gap: 12px; padding: 6px 0; font-size: 13px;
-}
-.link-label { color: var(--text-muted); min-width: 70px; }
-.link-row span:last-child, .link-row code { color: var(--text-secondary); }
-.link-row code { font-size: 12px; background: var(--bg-elevated); padding: 2px 6px; border-radius: 3px; }
-
-.seg-ctrl {
-  display: inline-flex; flex-shrink: 0; border-radius: 8px; overflow: hidden;
-  border: 1px solid var(--border); background: var(--bg); white-space: nowrap;
-}
-.seg-ctrl button {
-  padding: 6px 16px; font-size: 13px; white-space: nowrap;
-  background: transparent; border: none; color: var(--text-secondary);
-  cursor: pointer; transition: all .15s;
-}
-.seg-ctrl button:not(:last-child) { border-right: 1px solid var(--border); }
-.seg-ctrl button.active { background: var(--accent); color: #fff; }
-.seg-ctrl button:hover:not(.active) { background: var(--bg-hover); }
-.seg-sm button { padding: 4px 10px; font-size: 12px; }
-.seg-ctrl.compact button { padding: 4px 10px; font-size: 12px; }
-
-/* 区块标题 */
-.section-title {
-  font-size: 13px; font-weight: 600; color: var(--accent);
-  margin: 16px 0 8px; padding: 0;
-  display: flex; align-items: center; gap: 6px;
-}
-.section-title-icon { flex-shrink: 0; }
-.section-title:first-child { margin-top: 0; }
-
-/* 卡片容器 */
-.section-card {
-  background: var(--bg-elevated); border-radius: 10px;
-  border: 1px solid var(--border-light); overflow: hidden;
-  margin-bottom: 6px;
-}
-.card-row {
-  display: flex; align-items: center; justify-content: space-between;
-  padding: 12px 14px; font-size: 13px; color: var(--text);
-  border-bottom: 1px solid var(--border-light); gap: 8px;
-}
-.card-row:last-child { border-bottom: none; }
-.card-row.disabled { opacity: .45; pointer-events: none; }
-.card-row.stack { display: block; }
-.card-row.end { justify-content: flex-end; }
-.danger-zone { display: flex; justify-content: center; margin-top: 18px; }
-.card-row.stack .desc-inline { font-size: 12px; color: var(--text-secondary); line-height: 1.6; }
-.card-row > div:not([class]) { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.card-row .path {
-  flex: 1; min-width: 0; margin-left: 10px; text-align: right;
-  white-space: nowrap; overflow-x: auto; overflow-y: hidden;
-  font-size: 12px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-}
-.desc-inline { font-size: 11px; color: var(--text-muted); margin: 0; }
-
-/* Badge */
-.badge {
-  font-size: 10px; padding: 2px 8px; border-radius: 10px;
-  background: var(--border); color: var(--text-muted);
-}
-
-/* Toggle switch */
-.toggle { position: relative; width: 40px; height: 22px; flex-shrink: 0; }
-.toggle input { opacity: 0; width: 0; height: 0; }
-.toggle .slider {
-  position: absolute; inset: 0; cursor: pointer;
-  background: var(--border); border-radius: 11px; transition: .2s;
-}
-.toggle .slider::before {
-  content: ''; position: absolute; width: 16px; height: 16px;
-  left: 3px; bottom: 3px; background: #fff; border-radius: 50%; transition: .2s;
-}
-.toggle input:checked + .slider { background: var(--accent); }
-.toggle input:checked + .slider::before { transform: translateX(18px); }
-
-.drag-region { --wails-draggable: drag; -webkit-app-region: drag; }
-.drag-region button { --wails-draggable: no-drag; -webkit-app-region: no-drag; }
-
-/* 自定义确认弹窗（样式与 App.vue 对齐，保持跨视图一致） */
-.confirm-mask { position: fixed; inset: 0; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; z-index: 200; }
-.confirm-box {
-  background: var(--bg-elevated); border-radius: 12px; padding: 20px;
-  width: 320px; box-shadow: 0 8px 30px rgba(0,0,0,.3);
-  display: flex; flex-direction: column; gap: 14px;
-}
-.confirm-icon { color: var(--warning); display: flex; justify-content: center; }
-.confirm-body { text-align: center; }
-.confirm-title { font-size: 15px; font-weight: 600; color: var(--text); margin-bottom: 6px; }
-.confirm-msg { font-size: 13px; color: var(--text-secondary); }
-.confirm-actions { display: flex; gap: 10px; justify-content: center; }
-.cbtn { padding: 8px 24px; border-radius: 6px; font-size: 13px; cursor: pointer; border: none; transition: all .15s; }
-.cbtn-cancel { background: var(--bg); color: var(--text-secondary); border: 1px solid var(--border); }
-.cbtn-cancel:hover { background: var(--bg-hover); color: var(--text); }
-.cbtn-ok { background: var(--danger); color: #fff; }
-.cbtn-ok:hover { background: #dc2626; }
-
-.fade-enter-active, .fade-leave-active { transition: opacity .15s; }
-.fade-enter-from, .fade-leave-to { opacity: 0; }
 </style>
