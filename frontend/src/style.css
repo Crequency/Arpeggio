@@ -3,97 +3,81 @@
 @tailwind utilities;
 
 /* ==========================================================================
-   Arpeggio 设计令牌
+   Arpeggio 设计令牌 —— Windows Fluent 2 风格
    --------------------------------------------------------------------------
-   设计语言：音乐意象（琶音）
-   - 表面/线条/文字为中性层，随 data-theme 切换深浅
-   - 7 个内容类型映射到 7 个「音级」色标（pitch），用于 tab、波形条与类型标识
+   参照 Windows 11 / WinUI 3 的 Fluent 2 规范：
+   - 中性灰阶分层（base / card / hover / pressed），控件靠 1px 描边而非阴影
+   - 单一强调色（Fluent 蓝），仅用于选中态、焦点环与主操作
+   - 圆角：控件 4px、卡片/浮层 8px；动效短促（100~150ms，Fluent 标准曲线）
+   - 类型区分靠图标与文字，不靠彩色色标（已移除旧的「音级色标」）
    - 所有颜色都定义在此处，组件不得写死色值
    ========================================================================== */
 @layer base {
   :root,
   [data-theme='dark'] {
-    /* —— 中性层 —— */
-    --bg: #14161c;
-    --bg-elevated: #242833;
-    --bg-hover: #1e222c;
-    --bg-active: #2b3140;
-    --bg-sidebar: #0f1117;
-    --bg-statusbar: #171a22;
-    --border: #2a2f3a;
-    --border-light: #1c2029;
-    --text: #e6e8ef;
-    --text-secondary: #a8adbd;
-    --text-muted: #6b7280;
-    --scrollbar: #2a2f3a;
+    /* —— Fluent 深色：Base / Card / 控件状态 —— */
+    --bg: #202020;
+    --bg-elevated: #2c2c2c;
+    --bg-hover: #383838;
+    --bg-active: #404040;
+    --bg-sidebar: #1c1c1c;
+    --bg-statusbar: #1c1c1c;
 
-    /* —— 功能色 —— */
-    --accent: #3b82f6;
-    --accent-hover: #2563eb;
-    --danger: #ef4444;
-    --warning: #fbbf24;
-    --success: #4ade80;
+    /* —— 描边与分隔线 —— */
+    --border: #3d3d3d;
+    --border-light: #2e2e2e;
 
-    /* —— 音阶色标（七个音级）—— */
-    --pitch-all: #3b82f6; /* 主音 · 蓝 */
-    --pitch-fav: #fbbf24; /* 收藏 · 琥珀 */
-    --pitch-text: #22d3ee; /* 文本 · 青 */
-    --pitch-image: #a78bfa; /* 图片 · 紫 */
-    --pitch-file: #4ade80; /* 文件 · 绿 */
-    --pitch-link: #818cf8; /* 链接 · 靛 */
-    --pitch-code: #f472b6; /* 代码 · 品红 */
+    /* —— 文字三级（Fluent Text Primary/Secondary/Tertiary）—— */
+    --text: #ffffff;
+    --text-secondary: #c8c8c8;
+    --text-muted: #9a9a9a;
+    --scrollbar: #4d4d4d;
 
-    /* —— 波形与谱线 —— */
-    --wave-rest: #2a2f3a;
-    --staff-line: rgba(255, 255, 255, 0.022);
-    --staff-line-strong: rgba(255, 255, 255, 0.045);
+    /* —— 强调与状态色（Fluent dark）—— */
+    --accent: #60cdff;
+    --accent-hover: #7fdcff;
+    --danger: #ff99a4;
+    --warning: #fce100;
+    --success: #6ccb5f;
 
-    /* —— 遮罩层：所有弹层/对话框统一用 .scrim（引用 --bg，深浅主题自动适配）—— */
-    --mask: color-mix(in srgb, var(--bg) 80%, transparent);
+    /* —— 遮罩（弹层统一用 .scrim）—— */
+    --mask: rgba(0, 0, 0, 0.4);
 
-    /* —— 动效 —— */
-    --dur-fast: 120ms;
-    --dur-base: 180ms;
-    --dur-slow: 260ms;
-    --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
-    --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+    /* —— 动效：Fluent 标准（短促、近似线性）—— */
+    --dur-fast: 100ms;
+    --dur-base: 150ms;
+    --dur-slow: 250ms;
+    --ease-out: cubic-bezier(0.1, 0.9, 0.2, 1);
+    --ease-spring: cubic-bezier(0.3, 0.9, 0.4, 1);
   }
 
   [data-theme='light'] {
-    --bg: #f5f5f5;
+    /* —— Fluent 浅色 —— */
+    --bg: #f3f3f3;
     --bg-elevated: #ffffff;
-    --bg-hover: #eeeeee;
-    --bg-active: #e0e7f1;
-    --bg-sidebar: #f0f1f3;
-    --bg-statusbar: #f0f1f3;
-    --border: #dcdee3;
-    --border-light: #eeeeee;
+    --bg-hover: #f0f0f0;
+    --bg-active: #e5e5e5;
+    --bg-sidebar: #fafafa;
+    --bg-statusbar: #fafafa;
+
+    --border: #e0e0e0;
+    --border-light: #ededed;
+
     --text: #1a1a1a;
-    --text-secondary: #555555;
-    --text-muted: #888888;
-    --scrollbar: #cccccc;
+    --text-secondary: #5c5c5c;
+    --text-muted: #8a8a8a;
+    --scrollbar: #cfcfcf;
 
-    --accent: #3b82f6;
-    --accent-hover: #2563eb;
-    --danger: #ef4444;
-    --warning: #f59e0b;
-    --success: #22c55e;
+    --accent: #0067c0;
+    --accent-hover: #005ba4;
+    --danger: #c42b1c;
+    --warning: #9d5d00;
+    --success: #0f7b0f;
 
-    /* 浅色底上音级需要更深，否则对比度不足 */
-    --pitch-all: #2563eb;
-    --pitch-fav: #d97706;
-    --pitch-text: #0891b2;
-    --pitch-image: #7c3aed;
-    --pitch-file: #16a34a;
-    --pitch-link: #4f46e5;
-    --pitch-code: #db2777;
-
-    --wave-rest: #d4d7dd;
-    --staff-line: rgba(0, 0, 0, 0.025);
-    --staff-line-strong: rgba(0, 0, 0, 0.05);
+    --mask: rgba(0, 0, 0, 0.25);
   }
 
-  /* —— 基础排版 —— */
+  /* —— 基础排版：Fluent 优先 Segoe UI Variable —— */
   html,
   body,
   #app {
@@ -104,7 +88,8 @@
     background: var(--bg);
     color: var(--text);
     overflow: hidden;
-    font-family: -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    font-family: 'Segoe UI Variable Text', 'Segoe UI Variable', 'Segoe UI',
+      -apple-system, 'PingFang SC', 'Microsoft YaHei', sans-serif;
     -webkit-font-smoothing: antialiased;
   }
 
@@ -112,25 +97,26 @@
     box-sizing: border-box;
   }
 
-  /* —— 五线谱暗纹：极低对比度的谱线，给整块背景一点「乐谱纸」质地 —— */
-  body::before {
-    content: '';
-    position: fixed;
-    inset: 0;
-    pointer-events: none;
-    z-index: 0;
-    background: repeating-linear-gradient(
-      0deg,
-      transparent 0 19px,
-      var(--staff-line) 19px 20px
-    );
-    mask-image: linear-gradient(180deg, transparent, #000 18%, #000 82%, transparent);
-    -webkit-mask-image: linear-gradient(180deg, transparent, #000 18%, #000 82%, transparent);
+  /* —— 表单控件基础重置（preflight 关闭后必须显式做）——
+     preflight 关掉后，<button> 会保留浏览器默认的 ButtonFace 浅灰背景与 2px outset 边框，
+     在深色主题上会像一块白卡片。这里统一清掉默认外观，由各组件按 token 显式设置。 */
+  button,
+  input,
+  select,
+  textarea {
+    font: inherit;
+    color: inherit;
+  }
+  button {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    cursor: pointer;
+    -webkit-appearance: none;
+    appearance: none;
   }
 
-  /* —— 滚动条 ——
-     全局统一：12px 命中区（易抓取），thumb 用 padding-box + 透明边框内缩到视觉约 6px。
-     （原先 App.vue 里的应用级覆盖已收口到这里，三个视图行为一致。） */
+  /* —— 滚动条：Fluent 的窄条 + 悬停加宽感 —— */
   ::-webkit-scrollbar {
     width: 12px;
     height: 12px;
@@ -140,19 +126,19 @@
   }
   ::-webkit-scrollbar-thumb {
     background: var(--scrollbar);
-    border-radius: 8px;
+    border-radius: 4px;
     background-clip: padding-box;
-    border: 3px solid transparent;
+    border: 4px solid transparent;
   }
   ::-webkit-scrollbar-thumb:hover {
     background: var(--text-muted);
     background-clip: padding-box;
-    border: 3px solid transparent;
+    border: 4px solid transparent;
   }
 
   ::selection {
     background: var(--accent);
-    color: #fff;
+    color: var(--bg);
   }
 
   /* —— Wails 拖拽区域（窗口拖动必须保留）—— */
@@ -176,4 +162,3 @@
     src: local(''), url('assets/fonts/nunito-v16-latin-regular.woff2') format('woff2');
   }
 }
-

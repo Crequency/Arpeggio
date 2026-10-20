@@ -816,7 +816,7 @@ onMounted(load)
 }
 /* 标题栏拖拽行为仍由全局 style.css 的 .drag-region 提供（--wails-draggable） */
 .pref-titlebar {
-  @apply flex h-9 flex-shrink-0 items-center gap-2 border-b border-surface-elevated bg-surface-sidebar px-3 select-none;
+  @apply flex h-10 flex-shrink-0 items-center gap-2 border-b border-line bg-surface-sidebar px-3 select-none;
 }
 .titlebar-icon {
   @apply text-ink-muted;
@@ -830,7 +830,7 @@ onMounted(load)
   @apply no-drag flex h-7 w-7 cursor-pointer items-center justify-center rounded-chip border-none bg-transparent text-ink-secondary transition-colors duration-fast;
 }
 .titlebar-close:hover {
-  @apply bg-danger text-white;
+  @apply bg-danger text-surface;
 }
 
 .pref-body {
@@ -839,7 +839,7 @@ onMounted(load)
 
 /* —— 左侧分类导航 —— */
 .pref-nav {
-  @apply w-[120px] flex-shrink-0 overflow-y-auto border-r border-surface-elevated bg-surface-sidebar py-2.5;
+  @apply w-[124px] flex-shrink-0 overflow-y-auto border-r border-line bg-surface-sidebar py-2.5;
 }
 .nav-list {
   @apply flex flex-col gap-0.5 px-1;
@@ -850,9 +850,10 @@ onMounted(load)
 .nav-item:hover {
   @apply bg-surface-elevated text-ink;
 }
-/* 选中态：主强调色块（判定条件由模板的 :class 提供，此处只负责外观） */
+/* 选中态（Fluent NavigationView）：浅底 + 左侧 3px 强调条，不做整块填色 */
 .nav-item.active {
-  @apply bg-accent text-white;
+  @apply bg-surface-active text-ink;
+  box-shadow: inset 3px 0 0 var(--accent);
 }
 
 /* —— 右侧内容区 —— */
@@ -860,7 +861,7 @@ onMounted(load)
   @apply flex-1 overflow-y-auto px-3.5 py-4 text-left;
 }
 .section-title {
-  @apply m-0 mb-2 mt-4 flex items-center gap-1.5 text-sm font-semibold text-accent;
+  @apply m-0 mb-2 mt-4 flex items-center gap-1.5 text-base font-semibold text-ink;
 }
 .section-title:first-child {
   @apply mt-0;
@@ -919,28 +920,30 @@ onMounted(load)
 
 /* —— 开关（模板结构 .tgl > input[checkbox] + .tgl-slider 保持不变）——
    选中态用兄弟选择器，语义与改造前一致：input:checked + slider */
+/* Fluent ToggleSwitch：轨道 40×20，滑块 12×12，关闭态滑块为次级色、开启态为底色 */
 .tgl {
-  @apply relative h-[22px] w-10 flex-shrink-0;
+  @apply relative h-5 w-10 flex-shrink-0;
 }
 .tgl :deep(input) {
   @apply h-0 w-0 opacity-0;
 }
 .tgl-slider {
-  @apply absolute inset-0 cursor-pointer rounded-pill bg-line transition-colors duration-base;
+  @apply absolute inset-0 cursor-pointer rounded-pill border border-line bg-line transition-colors duration-base;
 }
-/* 白色滑块：中性色，深浅两套主题下都可读（track 选中态为 accent） */
 .tgl-slider::before {
   content: '';
-  @apply absolute bottom-[3px] left-[3px] h-4 w-4 rounded-pill bg-white transition-transform duration-base;
+  @apply absolute bottom-1 left-1 h-3 w-3 rounded-pill bg-ink-secondary transition-transform duration-base;
 }
 .tgl :deep(input:checked) + .tgl-slider {
-  @apply bg-accent;
+  @apply border-accent bg-accent;
 }
 .tgl :deep(input:checked) + .tgl-slider::before {
-  transform: translateX(18px);
+  @apply bg-surface-elevated;
+  transform: translateX(20px);
 }
 .tgl :deep(input:focus-visible) + .tgl-slider {
-  @apply ring-2 ring-accent ring-offset-1 ring-offset-surface;
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 /* —— 分段控件 ——
@@ -955,7 +958,7 @@ onMounted(load)
   @apply border-r border-line;
 }
 .seg-ctrl button.active {
-  @apply bg-accent text-white;
+  @apply bg-accent text-surface;
 }
 .seg-ctrl button:hover:not(.active) {
   @apply bg-surface-hover;
@@ -971,10 +974,10 @@ onMounted(load)
 
 /* —— 按钮 —— */
 .btn-outline {
-  @apply inline-flex flex-shrink-0 cursor-pointer items-center gap-1.5 rounded-chip border border-line bg-transparent px-3.5 py-1.5 text-sm whitespace-nowrap text-ink transition-colors duration-fast;
+  @apply inline-flex flex-shrink-0 cursor-pointer items-center gap-1.5 rounded-chip border border-line bg-surface-elevated px-3.5 py-1.5 text-sm whitespace-nowrap text-ink transition-colors duration-fast;
 }
 .btn-outline:hover {
-  @apply bg-surface-elevated;
+  @apply border-ink-muted bg-surface-hover;
 }
 .btn-outline:focus-visible {
   @apply focus-ring;
@@ -1086,7 +1089,7 @@ onMounted(load)
 
 /* —— 关于页 —— */
 .about-card {
-  @apply mb-4 flex items-center gap-3.5 rounded-item bg-surface-elevated p-4;
+  @apply mb-4 flex items-center gap-3.5 rounded-item border border-line bg-surface-elevated p-4;
 }
 .about-logo {
   @apply h-12 w-12 flex-shrink-0 rounded-chip object-cover;
@@ -1107,7 +1110,7 @@ onMounted(load)
   @apply my-1;
 }
 .about-links {
-  @apply border-t border-surface-elevated pt-3;
+  @apply border-t border-line-light pt-3;
 }
 .about-link {
   @apply text-accent no-underline transition-colors duration-fast;
@@ -1116,7 +1119,7 @@ onMounted(load)
   @apply underline;
 }
 .about-diag {
-  @apply mt-4 flex flex-wrap items-center gap-2.5 border-t border-surface-elevated pt-3;
+  @apply mt-4 flex flex-wrap items-center gap-2.5 border-t border-line-light pt-3;
 }
 .about-diag-info {
   @apply flex min-w-0 flex-1 flex-col gap-0.5;
@@ -1144,7 +1147,7 @@ onMounted(load)
   @apply text-ink-secondary;
 }
 .link-row code {
-  @apply rounded-chip bg-surface-elevated px-1.5 py-0.5 text-xs;
+  @apply rounded-chip bg-surface-hover px-1.5 py-0.5 text-xs;
 }
 
 /* —— 确认弹窗（与 App.vue 的弹窗对齐，保持跨视图一致）——

@@ -165,7 +165,7 @@ async function scrollSelectedIntoView() {
   await nextTick()
   const root = listRef.value
   if (!root) return
-  const el = root.querySelector<HTMLElement>(`.item[data-idx="${selectedIdx.value}"]`)
+  const el = root.querySelector<HTMLElement>(`[data-idx="${selectedIdx.value}"]`)
   el?.scrollIntoView({ block: 'nearest' })
 }
 
@@ -1214,36 +1214,43 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-// —— 音级色标 & 波形条（DESIGN.md 第 1、3 节：内容类型＝音高）——
-// 颜色只以 CSS 变量（token）形式引用，不写死色值：深浅两套主题由 style.css 的
-// --pitch-* 自动切换。
-const PITCH_COLOR: Record<string, string> = {
-  '': 'var(--pitch-all)',
-  all: 'var(--pitch-all)', // 主音 · 蓝（「全部」tab）
-  fav: 'var(--pitch-fav)', // 收藏 · 琥珀
-  text: 'var(--pitch-text)', // 文本 · 青
-  image: 'var(--pitch-image)', // 图片 · 紫
-  file: 'var(--pitch-file)', // 文件 · 绿
-  link: 'var(--pitch-link)', // 链接 · 靛
-  code: 'var(--pitch-code)', // 代码 · 品红
-}
+// —— 列表分组（Fluent 风格的聚合布局）——
+// 时间排序不变，但把「连续同类型」的条目聚合成更适合浏览的容器：
+//   · 连续图片（≥2）      → 自适应换行的卡片网格（wrap）
+//   · 连续文本/代码（≥2） → 紧凑行组（单行截断 + 分隔线）
+//   · 其余                → 原有单条卡片
+type ListEntry = { item: Item; idx: number }
+type ListGroup =
+  | { kind: 'images'; key: string; entries: ListEntry[] }
+  | { kind: 'texts'; key: string; entries: ListEntry[] }
+  | { kind: 'single'; key: string; entry: ListEntry }
 
-// 类型 / tab key → 音级色。未知类型回落到主音色。
-function pitchOf(key: string): string {
-  return PITCH_COLOR[key] || PITCH_COLOR['']
-}
+const groupedItems = computed<ListGroup[]>(() => {
+  const list = items.value
+  const groups: ListGroup[] = []
+  let i = 0
+  while (i < list.length) {
+    const type = list[i].type
+    let j = i
+    while (j < list.length && list[j].type === type) j++
+    const run = j - i
+    const entries = (): ListEntry[] => list.slice(i, j).map((item, k) => ({ item, idx: i + k }))
 
-// 波形条的「内容体量」：文本/链接/代码用字符数，图片/文件用字节数。
-function waveformLength(it: Item): number {
-  if (it.type === 'image' || it.type === 'file') return it.size || 0
-  return it.charCount || (it.preview || '').length
-}
-
-// 高度映射（DESIGN.md 第 3 节公式）：8 ~ 28px，对数刻度，
-// 让「短文本」和「一屏代码」都有可辨识但不过分的差异。
-function barHeight(it: Item): number {
-  return Math.round(8 + 20 * Math.min(1, Math.log10(waveformLength(it) + 1) / 3))
-}
+    if (type === 'image' && run >= 2) {
+      groups.push({ kind: 'images', key: `img-${list[i].id}`, entries: entries() })
+      i = j
+      continue
+    }
+    if ((type === 'text' || type === 'code') && run >= 2) {
+      groups.push({ kind: 'texts', key: `txt-${list[i].id}`, entries: entries() })
+      i = j
+      continue
+    }
+    groups.push({ kind: 'single', key: `s-${list[i].id}`, entry: { item: list[i], idx: i } })
+    i++
+  }
+  return groups
+})
 
 // 列表项入场的错峰延迟类。必须写成字面量数组：Tailwind 的 content 扫描基于
 // 源文本，`'stagger-' + n` 拼出来的类名扫不到，构建时 .stagger-* 会被 purge。
@@ -1407,14 +1414,11 @@ function showEmojiToast(msg: string) {
         <button v-for="(opt, idx) in typeOptions" :key="opt.key"
           class="filter-tab"
           :class="{ active: typeFilter === opt.key && view === 'main' }"
-          :style="{ '--bar-color': pitchOf(opt.key) }"
           :title="idx === 0 ? opt.label : `${opt.label} (Alt+${idx})`"
           tabindex="-1"
           @mousedown.prevent
           @click="view = 'main'; typeFilter = opt.key as any; refresh({ silent: true }); ($event.currentTarget as HTMLElement).blur()">
-          <!-- 音级圆点：激活时亮起该分类的音级色（--bar-color 由本按钮内联给出）
-               —— 静息态是谱线灰，宽度不占位变化，切换分类时 tab 行不会跳动。 -->
-          <span class="pitch-dot" aria-hidden="true" />
+
           <component :is="opt.icon" :size="13" />
           <span>{{ opt.label }}</span>
         </button>
@@ -1444,88 +1448,142 @@ function showEmojiToast(msg: string) {
           <div class="text-xs opacity-60">{{ t('emptyHint') }}</div>
         </div>
 
-        <div v-for="(it, idx) in items" :key="it.id" class="item"
-          :data-idx="idx"
-          :class="[{ active: idx === selectedIdx, pinned: it.pinned, 'multi-selected': isSelected(it) }, listEnterAnimating ? `animate-fade-up ${staggerClass(idx)}` : '']"
-          @click.ctrl="onItemCtrlClick(idx, it)"
-          @click.meta="onItemCtrlClick(idx, it)"
-          @click="onItemClick(idx, it, $event)"
-          @dblclick="onItemDblClick(it)"
-          @contextmenu.ctrl="onItemContextMenuCtrl($event, it, idx)"
-          @contextmenu.meta="onItemContextMenuCtrl($event, it, idx)"
-          @contextmenu="onItemContextMenu($event, it, idx)">
-
-          <!-- 波形条（Arpeggio 标志性元素）：高度＝内容体量的对数映射（8~28px），
-               颜色＝该条目的音级色，选中时亮起（.waveform-bar--active）。
-               绝对定位 + my-auto 垂直居中：不参与内容流，也不改变任何点击区域。 -->
-          <span
-            class="waveform-bar absolute left-1 top-0 bottom-0 my-auto"
-            :class="{ 'waveform-bar--active': isSelected(it) || idx === selectedIdx }"
-            :style="{ '--bar-h': barHeight(it) + 'px', '--bar-color': pitchOf(it.type) }"
-          />
-
-          <!-- 第一行：元信息 + 操作按钮 -->
-          <div class="flex items-center justify-between gap-2">
-            <span class="tnum text-2xs tracking-[.2px] text-ink-muted">
-              <span v-for="(p, i) in metaParts(it)" :key="i">
-                <span class="mx-1 opacity-40" v-if="i > 0">·</span>{{ p }}
-              </span>
-            </span>
-            <div class="item-actions" @click.stop>
-              <button v-if="it.type === 'link'" :title="t('openInBrowser')" @click="doOpenUrl(it)">
-                <ExternalLink :size="14" />
-              </button>
-              <button v-if="it.type === 'file'" :title="t('revealInExplorer')" @click="doRevealFile(it)">
-                <FolderOpen :size="14" />
-              </button>
-              <button v-if="it.type === 'image'" :title="t('saveImage')" @click="doSaveImage(it)">
-                <Download :size="14" />
-              </button>
-              <button :title="t('copy')" @click="doCopy(it)"><Copy :size="14" /></button>
-              <button :title="t('favorite')" :class="{ active: it.favorite }" @click="doToggleFav(it)">
-                <Star :size="14" :fill="it.favorite ? 'currentColor' : 'none'" />
-              </button>
-              <button :title="t('delete')" @click="doDelete(it)"><Trash2 :size="14" /></button>
-            </div>
-          </div>
-
-          <!-- 第二行：内容预览 -->
-          <div class="min-h-5 text-left">
-            <!-- 图片 -->
-            <template v-if="it.type === 'image'">
-              <div class="thumb">
-                <img v-if="imageThumbs[it.id]" :src="imageThumbs[it.id]" />
+        <template v-for="g in groupedItems" :key="g.key">
+          <!-- —— 连续图片：自适应换行的卡片网格（Fluent 卡片：描边 + 4/8px 圆角）—— -->
+          <section v-if="g.kind === 'images'" class="img-grid">
+            <div v-for="e in g.entries" :key="e.item.id"
+              class="img-card"
+              :data-idx="e.idx"
+              :class="[{ active: e.idx === selectedIdx, pinned: e.item.pinned, 'multi-selected': isSelected(e.item) }, listEnterAnimating ? `animate-fade-up ${staggerClass(e.idx)}` : '']"
+              @click.ctrl="onItemCtrlClick(e.idx, e.item)"
+              @click.meta="onItemCtrlClick(e.idx, e.item)"
+              @click="onItemClick(e.idx, e.item, $event)"
+              @dblclick="onItemDblClick(e.item)"
+              @contextmenu.ctrl="onItemContextMenuCtrl($event, e.item, e.idx)"
+              @contextmenu.meta="onItemContextMenuCtrl($event, e.item, e.idx)"
+              @contextmenu="onItemContextMenu($event, e.item, e.idx)">
+              <div class="img-card-thumb">
+                <img v-if="imageThumbs[e.item.id]" :src="imageThumbs[e.item.id]" />
                 <div v-else class="text-ink-muted"><ImageIcon :size="20" /></div>
               </div>
-            </template>
-            <!-- 文件 -->
-            <template v-else-if="it.type === 'file'">
-              <div v-if="fileThumbs[it.id]" class="flex flex-col gap-1.5">
+              <div class="img-card-meta tnum">
+                <span>{{ formatSize(e.item.size || 0) }}</span>
+                <span class="img-card-dot">·</span>
+                <span>{{ metaParts(e.item)[metaParts(e.item).length - 1] }}</span>
+              </div>
+              <div class="item-actions" @click.stop>
+                <button :title="t('saveImage')" @click="doSaveImage(e.item)"><Download :size="13" /></button>
+                <button :title="t('copy')" @click="doCopy(e.item)"><Copy :size="13" /></button>
+                <button :title="t('delete')" @click="doDelete(e.item)"><Trash2 :size="13" /></button>
+              </div>
+            </div>
+          </section>
+
+          <!-- —— 连续文本/代码：紧凑行组（单行截断 + 分隔线）—— -->
+          <section v-else-if="g.kind === 'texts'" class="text-group">
+            <div v-for="e in g.entries" :key="e.item.id"
+              class="text-row"
+              :data-idx="e.idx"
+              :class="[{ active: e.idx === selectedIdx, pinned: e.item.pinned, 'multi-selected': isSelected(e.item) }, listEnterAnimating ? `animate-fade-up ${staggerClass(e.idx)}` : '']"
+              @click.ctrl="onItemCtrlClick(e.idx, e.item)"
+              @click.meta="onItemCtrlClick(e.idx, e.item)"
+              @click="onItemClick(e.idx, e.item, $event)"
+              @dblclick="onItemDblClick(e.item)"
+              @contextmenu.ctrl="onItemContextMenuCtrl($event, e.item, e.idx)"
+              @contextmenu.meta="onItemContextMenuCtrl($event, e.item, e.idx)"
+              @contextmenu="onItemContextMenu($event, e.item, e.idx)">
+              <div class="text-row-body">
+                <div class="text-row-main">
+                  <span v-if="e.item.note" class="note-tag"><Edit3 :size="12" /> {{ e.item.note }}</span>
+                  <template v-else>{{ e.item.preview || t('empty2') }}</template>
+                </div>
+                <div class="text-row-meta tnum">{{ metaParts(e.item).join(' · ') }}</div>
+              </div>
+              <div class="item-actions" @click.stop>
+                <button :title="t('copy')" @click="doCopy(e.item)"><Copy :size="13" /></button>
+                <button :title="t('favorite')" :class="{ active: e.item.favorite }" @click="doToggleFav(e.item)">
+                  <Star :size="13" :fill="e.item.favorite ? 'currentColor' : 'none'" />
+                </button>
+                <button :title="t('delete')" @click="doDelete(e.item)"><Trash2 :size="13" /></button>
+              </div>
+            </div>
+          </section>
+
+          <!-- —— 单条：原有卡片 —— -->
+          <div v-else class="item"
+            :data-idx="g.entry.idx"
+            :class="[{ active: g.entry.idx === selectedIdx, pinned: g.entry.item.pinned, 'multi-selected': isSelected(g.entry.item) }, listEnterAnimating ? `animate-fade-up ${staggerClass(g.entry.idx)}` : '']"
+            @click.ctrl="onItemCtrlClick(g.entry.idx, g.entry.item)"
+            @click.meta="onItemCtrlClick(g.entry.idx, g.entry.item)"
+            @click="onItemClick(g.entry.idx, g.entry.item, $event)"
+            @dblclick="onItemDblClick(g.entry.item)"
+            @contextmenu.ctrl="onItemContextMenuCtrl($event, g.entry.item, g.entry.idx)"
+            @contextmenu.meta="onItemContextMenuCtrl($event, g.entry.item, g.entry.idx)"
+            @contextmenu="onItemContextMenu($event, g.entry.item, g.entry.idx)">
+
+            <!-- 第一行：元信息 + 操作按钮 -->
+            <div class="flex items-center justify-between gap-2">
+              <span class="tnum text-2xs tracking-[.2px] text-ink-muted">
+                <span v-for="(p, i) in metaParts(g.entry.item)" :key="i">
+                  <span class="mx-1 opacity-40" v-if="i > 0">·</span>{{ p }}
+                </span>
+              </span>
+              <div class="item-actions" @click.stop>
+                <button v-if="g.entry.item.type === 'link'" :title="t('openInBrowser')" @click="doOpenUrl(g.entry.item)">
+                  <ExternalLink :size="14" />
+                </button>
+                <button v-if="g.entry.item.type === 'file'" :title="t('revealInExplorer')" @click="doRevealFile(g.entry.item)">
+                  <FolderOpen :size="14" />
+                </button>
+                <button v-if="g.entry.item.type === 'image'" :title="t('saveImage')" @click="doSaveImage(g.entry.item)">
+                  <Download :size="14" />
+                </button>
+                <button :title="t('copy')" @click="doCopy(g.entry.item)"><Copy :size="14" /></button>
+                <button :title="t('favorite')" :class="{ active: g.entry.item.favorite }" @click="doToggleFav(g.entry.item)">
+                  <Star :size="14" :fill="g.entry.item.favorite ? 'currentColor' : 'none'" />
+                </button>
+                <button :title="t('delete')" @click="doDelete(g.entry.item)"><Trash2 :size="14" /></button>
+              </div>
+            </div>
+
+            <!-- 第二行：内容预览 -->
+            <div class="min-h-5 text-left">
+              <!-- 图片 -->
+              <template v-if="g.entry.item.type === 'image'">
                 <div class="thumb">
-                  <img :src="fileThumbs[it.id]" />
+                  <img v-if="imageThumbs[g.entry.item.id]" :src="imageThumbs[g.entry.item.id]" />
+                  <div v-else class="text-ink-muted"><ImageIcon :size="20" /></div>
                 </div>
-                <div class="flex items-center gap-1.5 text-sm text-ink">
-                  <ImageIcon :size="14" class="shrink-0 text-accent" />
-                  <span class="truncate">{{ (it.preview || '').split('\n')[0] }}</span>
+              </template>
+              <!-- 文件 -->
+              <template v-else-if="g.entry.item.type === 'file'">
+                <div v-if="fileThumbs[g.entry.item.id]" class="flex flex-col gap-1.5">
+                  <div class="thumb">
+                    <img :src="fileThumbs[g.entry.item.id]" />
+                  </div>
+                  <div class="flex items-center gap-1.5 text-sm text-ink">
+                    <ImageIcon :size="14" class="shrink-0 text-accent" />
+                    <span class="truncate">{{ (g.entry.item.preview || '').split('\n')[0] }}</span>
+                  </div>
                 </div>
+                <div v-else class="flex flex-col gap-1">
+                  <div v-for="(fname, fi) in (g.entry.item.preview || '').split('\n').slice(0, 5)" :key="fi" class="flex items-center gap-1.5 text-sm text-ink">
+                    <component :is="isImageFile(fname) ? ImageIcon : FileIcon" :size="14" class="shrink-0 text-accent" />
+                    <span class="truncate">{{ fname }}</span>
+                  </div>
+                  <div v-if="(g.entry.item.preview || '').split('\n').length > 5" class="pl-5 text-2xs text-ink-muted">
+                    {{ t('moreFiles', { n: (g.entry.item.preview || '').split('\n').length - 5 }) }}
+                  </div>
+                </div>
+              </template>
+              <!-- 文本/代码/链接 -->
+              <div v-else class="line-clamp-3 cursor-pointer break-all text-left text-sm text-ink">
+                <span v-if="g.entry.item.note" class="note-tag"><Edit3 :size="13" /> {{ g.entry.item.note }}</span>
+                <template v-else>{{ g.entry.item.preview || t('empty2') }}</template>
               </div>
-              <div v-else class="flex flex-col gap-1">
-                <div v-for="(fname, fi) in (it.preview || '').split('\n').slice(0, 5)" :key="fi" class="flex items-center gap-1.5 text-sm text-ink">
-                  <component :is="isImageFile(fname) ? ImageIcon : FileIcon" :size="14" class="shrink-0 text-accent" />
-                  <span class="truncate">{{ fname }}</span>
-                </div>
-                <div v-if="(it.preview || '').split('\n').length > 5" class="pl-5 text-2xs text-ink-muted">
-                  {{ t('moreFiles', { n: (it.preview || '').split('\n').length - 5 }) }}
-                </div>
-              </div>
-            </template>
-            <!-- 文本/代码/链接 -->
-            <div v-else class="line-clamp-3 cursor-pointer break-all text-left text-sm text-ink">
-              <span v-if="it.note" class="note-tag"><Edit3 :size="13" /> {{ it.note }}</span>
-              <template v-else>{{ it.preview || t('empty2') }}</template>
             </div>
           </div>
-        </div>
+        </template>
         <div v-if="loadingMore" class="py-3 text-center text-xs text-ink-muted">{{ t('loading') }}</div>
       </main>
 
@@ -1694,11 +1752,11 @@ function showEmojiToast(msg: string) {
    作用域：全局、非 scoped —— 保持原样（Settings.vue / EmojiPicker.vue 的全局
    弹层与滚动条依赖这里的既有约定）。
 
-   设计语言：音乐意象（琶音）。设计令牌、基础层与跨组件部件
-   （.waveform-bar / .pitch-dot / .panel-surface / .focus-ring / .tnum /
-   .stagger-*）都在 src/style.css；本文件只写主面板专属部件，且只用
-   DESIGN.md 第 2 节的 token（颜色 / 圆角 / 字号 / 动效），不写死色值、
-   不使用透明度修饰符。
+   设计语言：Windows Fluent 2（令牌见 src/style.css，规范见 frontend/DESIGN.md）。
+   跨组件部件（.panel-surface / .focus-ring / .scrim / .tnum / .no-drag /
+   .stagger-*）由 style.css 与 tailwind.config.js 的 plugin() 提供；
+   本文件只写主面板专属部件，且只用 token（颜色 / 圆角 / 字号 / 动效），
+   不写死色值、不使用透明度修饰符。
 
    ⚠️ 实测约束（Tailwind 3.4，勿改回）：
    1. 这里不能用 `@layer components` 包一层：SFC 的 <style> 内没有
@@ -1707,12 +1765,9 @@ function showEmojiToast(msg: string) {
       directive is present.」→ 样式不生效且 npm run build 失败。
       正确写法＝普通规则 + @apply（本文件全篇如此）。
    2. 能被 SFC @apply 引用的自定义类，只包括 tailwind.config.js 的
-      plugin() 注册项（.waveform-bar / .waveform-bar--active / .pitch-dot /
-      .panel-surface / .focus-ring / .tnum / .no-drag）；写在 style.css
-      的 @layer 里的自定义类在别的文件 @apply 会报 “class does not exist”。
-   ⚠️ 待补：`stagger-1..6` 目前不在 config 插件也不在 style.css（Lead 正在
-      调整令牌落点），所以首屏入场的错峰延迟暂时不生效 —— 一旦在 config 里
-      注册回来，模板里的 `stagger-N` 会自动生效，无需改本文件。
+      plugin() 注册项（.panel-surface / .focus-ring / .scrim / .tnum /
+      .no-drag / .stagger-1..6）；写在 style.css 的 @layer 里的自定义类
+      在别的文件 @apply 会报 “class does not exist”。
    ========================================================================== */
 
 /* —— 外壳 —— */
@@ -1750,7 +1805,7 @@ function showEmojiToast(msg: string) {
 
 /* 顶栏图标按钮（置顶 / 设置） */
 .icon-btn {
-  @apply flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-chip border border-line bg-transparent text-ink-secondary transition-colors duration-fast;
+  @apply flex h-[34px] w-[34px] cursor-pointer items-center justify-center rounded-chip border border-line bg-transparent text-ink transition-colors duration-fast;
 }
 .icon-btn:hover {
   @apply bg-surface-elevated text-ink;
@@ -1763,34 +1818,26 @@ function showEmojiToast(msg: string) {
 }
 
 /* —— 类型 tab（内容筛选）——
-   7 个内容类型＝7 个音级：激活态＝音级圆点亮起 + 音级色内描边（不做大面积铺色）。
-   --bar-color 由模板按类型内联给出（变量定义见 style.css）。 */
+   Fluent 分段控件：未选中为透明底，hover 浅底，选中＝强调色填充 + 反色文字。 */
 .filters {
   @apply flex flex-nowrap gap-1 overflow-x-auto border-b border-line px-2.5 py-1.5;
 }
 .filter-tab {
-  @apply inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-pill border border-transparent bg-surface-elevated px-1.5 py-[3px] text-2xs text-ink-secondary transition-colors duration-fast;
+  @apply inline-flex cursor-pointer items-center gap-1 whitespace-nowrap rounded-chip border border-transparent bg-transparent px-2 py-1 text-xs text-ink-secondary transition-colors duration-fast;
 }
 .filter-tab:hover {
   @apply bg-surface-hover text-ink;
 }
+/* Fluent 选中态：强调色填充 + 反色文字 */
 .filter-tab.active {
-  @apply bg-surface-active text-ink;
-  box-shadow: inset 0 0 0 1px var(--bar-color, var(--accent));
+  @apply border-accent bg-accent text-surface;
 }
 /* 焦点环排在 .active 之后：两者同为 (0,2,0) 特异性且都是 box-shadow，
    靠顺序让键盘焦点时以焦点环为准（焦点是更强的状态）。 */
 .filter-tab:focus-visible {
   @apply focus-ring;
 }
-/* 音级圆点：静息＝谱线灰，激活＝该类型音级色。几何与底色来自 style.css 的
-   .pitch-dot，这里只覆盖「tab 内」的静止/激活两态。 */
-.filter-tab .pitch-dot {
-  @apply bg-wave-rest;
-}
-.filter-tab.active .pitch-dot {
-  background: var(--bar-color, var(--accent));
-}
+
 
 /* Emoji tab 是「工具型」入口（切换视图，不是内容筛选）：推到最右，
    左侧加一条细分隔线做视觉区隔。
@@ -1818,14 +1865,86 @@ function showEmojiToast(msg: string) {
 .item:hover {
   @apply bg-surface-hover;
 }
+/* Fluent ListView 选中态：浅底 + 左侧 3px 强调条（selected indicator） */
 .item.active,
 .item.multi-selected {
   @apply bg-surface-active;
+  box-shadow: inset 3px 0 0 var(--accent);
 }
-/* 置顶项：左侧 2px 主音色标记。用 inset shadow 而非 border，避免占位宽度跳动
-   与左侧波形条打架。 */
+/* 置顶项：左侧 2px 强调条（比选中态细，两者可叠加） */
 .item.pinned {
   box-shadow: inset 2px 0 0 var(--accent);
+}
+
+/* —— 连续图片：换行卡片网格（Fluent 卡片：1px 描边 + 8px 圆角 + hover 强调描边）—— */
+.img-grid {
+  @apply flex flex-wrap gap-2 px-2 py-2;
+}
+.img-card {
+  @apply relative flex w-[108px] cursor-pointer select-none flex-col overflow-hidden rounded-item border border-line bg-surface-elevated transition-colors duration-fast;
+}
+.img-card:hover {
+  @apply border-accent;
+}
+.img-card.active,
+.img-card.multi-selected {
+  @apply border-accent bg-surface-active;
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.img-card.pinned {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.img-card-thumb {
+  @apply flex h-[108px] w-full items-center justify-center overflow-hidden bg-surface;
+}
+.img-card-thumb img {
+  @apply h-full w-full object-cover;
+}
+.img-card-meta {
+  @apply flex items-center gap-1 px-2 py-1 text-2xs text-ink-muted;
+}
+.img-card-dot {
+  @apply opacity-50;
+}
+/* 图片卡操作按钮：悬浮在缩略图右上角 */
+.img-card .item-actions {
+  @apply absolute right-1 top-1 rounded-chip bg-surface-elevated p-0.5;
+}
+.img-card:hover .item-actions,
+.img-card.active .item-actions,
+.img-card.multi-selected .item-actions {
+  @apply visible;
+}
+
+/* —— 连续文本/代码：紧凑行组 —— */
+.text-group {
+  @apply mx-2 my-1 overflow-hidden rounded-item border border-line bg-surface-elevated;
+}
+.text-row {
+  @apply flex cursor-pointer select-none items-center gap-2 border-b border-line-light px-2.5 py-1.5 transition-colors duration-fast;
+}
+.text-row:last-child {
+  @apply border-b-0;
+}
+.text-row:hover {
+  @apply bg-surface-hover;
+}
+.text-row.active,
+.text-row.multi-selected {
+  @apply bg-surface-active;
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+.text-row.pinned {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.text-row-body {
+  @apply min-w-0 flex-1;
+}
+.text-row-main {
+  @apply truncate text-sm text-ink;
+}
+.text-row-meta {
+  @apply text-2xs text-ink-muted;
 }
 
 .item-actions {
@@ -2108,3 +2227,4 @@ function showEmojiToast(msg: string) {
 
 /* 滚动条已统一收口到 src/style.css（全局统一命中区与内缩 thumb），此处不再覆盖 */
 </style>
+
