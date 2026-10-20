@@ -14,6 +14,8 @@ frontend/dist/
 frontend/wailsjs/
 # wails 本地生成的 package.json 指纹，每台机器不同，不入库
 frontend/package.json.md5
+# NSIS 构建时由 wails 内嵌模板重新生成（含版本号字面量），不入库
+build/windows/installer/wails_tools.nsh
 
 # IDE
 .vscode/
