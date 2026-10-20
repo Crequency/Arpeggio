@@ -23,26 +23,54 @@ const legacyDBName = "gopaste.db"
 const Website = "https://gopaste.wetools.cc/"
 
 // Paths 运行期路径集合。
+// root 的取值：生产实例 <config>/Arpeggio，开发实例 <config>/Arpeggio-dev。
 type Paths struct {
-	Root     string // ~/.Arpeggio
-	DB       string // ~/.Arpeggio/arpeggio.db
-	Images   string // ~/.Arpeggio/images
-	Key      string // ~/.Arpeggio/key.hex
-	Settings string // ~/.Arpeggio/settings.json
-	Lock     string // ~/.Arpeggio/.lock (单实例)
+	Root     string // <config>/Arpeggio(-dev)
+	DB       string // <root>/arpeggio.db
+	Images   string // <root>/images
+	Key      string // <root>/key.hex
+	Settings string // <root>/settings.json
+	Lock     string // <root>/.lock（预留；单实例锁实际落在临时目录，见 appguard）
+}
+
+// configBaseDir 返回数据目录的父目录，以及数据目录名前缀。
+//
+// 优先使用系统约定的配置目录（Windows: %APPDATA%，macOS: ~/Library/Application
+// Support，Linux: $XDG_CONFIG_HOME 或 ~/.config）；取不到时退回家目录，此时目录名
+// 加 "." 前缀（~/.Arpeggio）。
+func configBaseDir() (base, prefix string, err error) {
+	if ucd, err := os.UserConfigDir(); err == nil {
+		return ucd, "", nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", "", err
+	}
+	return home, ".", nil
 }
 
 // ResolvePaths 计算用户数据目录；如不存在则创建。
 func ResolvePaths() (*Paths, error) {
-	// 优先 XDG_DATA_HOME / LOCALAPPDATA / APPSUPPORT
-	var root string
-	if ucd, err := os.UserConfigDir(); err == nil {
-		root = filepath.Join(ucd, AppName)
-		migrateLegacyData(ucd, root)
+	base, prefix, err := configBaseDir()
+	if err != nil {
+		return nil, err
+	}
+	return resolvePathsAt(base, prefix)
+}
+
+// resolvePathsAt 在给定基目录下解析数据目录（baseDir/prefix+数据目录名）。
+//
+// 数据目录名由运行模式决定（生产 Arpeggio / 开发 Arpeggio-dev），见 devmode.go。
+//
+// baseDir/prefix 做成参数而不是直接读取环境，是为了让生产、开发两条解析路径都能
+// 在临时目录里被单元测试完整覆盖。
+func resolvePathsAt(baseDir, prefix string) (*Paths, error) {
+	root := filepath.Join(baseDir, prefix+DataDirName())
+	if IsDev() {
+		// 开发实例：首次启动继承生产实例的配置（生产目录只读）。
+		seedDevData(baseDir, prefix, root)
 	} else {
-		home, _ := os.UserHomeDir()
-		root = filepath.Join(home, "."+AppName)
-		migrateLegacyData(home, root)
+		migrateLegacyData(baseDir, root)
 	}
 
 	p := &Paths{

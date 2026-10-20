@@ -25,15 +25,14 @@ import (
 //go:embed all:frontend/dist
 var assets embed.FS
 
-// bootProbe 在不依赖任何抽象层的前提下，向 ~/AppData/Roaming/arpeggio/arpeggio.boot.log
+// bootProbe 在不依赖任何抽象层的前提下，向数据目录的 arpeggio.boot.log
 // 直接 append 一行。用于诊断：到底进程跑到了哪一步、是否被异常退出。
+//
+// 目录取自 config.DataRoot()：生产实例写 %APPDATA%\Arpeggio，
+// 开发实例写 %APPDATA%\Arpeggio-dev，两者的启动日志不会互相污染。
 func bootProbe(stage string) {
 	defer func() { _ = recover() }()
-	root, err := os.UserConfigDir()
-	if err != nil {
-		root = os.TempDir()
-	}
-	dir := filepath.Join(root, config.AppName)
+	dir := config.DataRoot()
 	_ = os.MkdirAll(dir, 0o700)
 	f, err := os.OpenFile(filepath.Join(dir, "arpeggio.boot.log"),
 		os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
@@ -119,9 +118,10 @@ func main() {
 		bg = &options.RGBA{R: 20, G: 22, B: 28, A: 255} // 对应 --bg: #14161c
 	}
 
-	bootProbe(fmt.Sprintf("main: before wails.Run startHidden=%v theme=%s", startHidden, theme))
+	bootProbe(fmt.Sprintf("main: before wails.Run startHidden=%v theme=%s dev=%v",
+		startHidden, theme, config.IsDev()))
 	appOpts := &options.App{
-		Title:             "Arpeggio",
+		Title:             config.DisplayName(),
 		Width:             680,
 		Height:            680,
 		MinWidth:          600,

@@ -48,6 +48,11 @@ $env:GOTOOLCHAIN = 'go1.25.0'
 # 让 vite.config.ts 在 watch 构建时保留旧产物（禁用 emptyOutDir）：
 # 否则每次重建的瞬间 dist/index.html 缺失，窗口会闪 "index.html not found"
 $env:ARPEGGIO_WATCH = '1'
+# 显式声明"这是开发实例"：数据目录切到 %APPDATA%\Arpeggio-dev、单实例锁换成
+# arpeggio-dev.lock、不写开机自启、主热键与生产实例冲突时自动加 Shift。
+# （即使不设，wails dev 的产物名 Arpeggio-dev.exe 也会被 config.IsDev 识别，
+#   这里显式设置是为了在改产物名的场景下也不会退化成"和生产实例抢同一份数据"。）
+$env:ARPEGGIO_DEV = '1'
 
 function Get-WailsExe {
     $cmd = Get-Command wails -ErrorAction SilentlyContinue
@@ -68,9 +73,30 @@ function Stop-ViteBuildWatchers {
     }
 }
 
-# ---------- 1) 清理上次残留的构建监视进程 ----------
+function Stop-StaleDevInstances {
+    # 上一次 Ctrl+C / 崩溃可能留下两个东西：
+    #   - build/bin/Arpeggio-dev.exe：占着 arpeggio-dev.lock 和 devserver 端口 34115
+    #   - 残留的 wails dev 进程
+    # 新实例启动时 bind 34115 会失败，日志里是
+    #   "listen tcp 127.0.0.1:34115: bind: Only one usage of each socket address"
+    # 表现是窗口一片空白（看起来像前端崩了，其实是端口被占）。
+    # 只清理开发实例，绝不动正在运行的安装版 Arpeggio.exe。
+    foreach ($p in (Get-Process -Name 'Arpeggio-dev' -ErrorAction SilentlyContinue)) {
+        Write-Host "[dev] 清理残留的开发实例 (PID $($p.Id))" -ForegroundColor DarkYellow
+        Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+    }
+    foreach ($c in (Get-CimInstance Win32_Process -Filter "Name='wails.exe'" -ErrorAction SilentlyContinue)) {
+        if ($c.CommandLine -and $c.CommandLine -match '\bdev\b') {
+            Write-Host "[dev] 清理残留的 wails dev (PID $($c.ProcessId))" -ForegroundColor DarkYellow
+            Stop-Process -Id $c.ProcessId -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
+# ---------- 1) 清理上次残留的构建监视进程与开发实例 ----------
 Stop-ViteBuildWatchers
-Start-Sleep -Milliseconds 500
+Stop-StaleDevInstances
+Start-Sleep -Milliseconds 800
 
 # ---------- 2) 启动 vite build --watch ----------
 Remove-Item $bwLog, $bwErr -Force -ErrorAction SilentlyContinue
@@ -130,9 +156,12 @@ if ($MemoryLimitMB -gt 0) {
 # ---------- 5) 启动 wails dev（assetdir 指向 dist）----------
 $wailsExe = Get-WailsExe
 Write-Host "[dev] wails: $wailsExe" -ForegroundColor Cyan
+Write-Host "[dev] 开发实例隔离：数据目录 %APPDATA%\Arpeggio-dev（生产实例的 Arpeggio 目录只读继承配置）" -ForegroundColor DarkGray
+Write-Host "[dev]   主热键若与生产实例相同会自动加 Shift（首次启动改写并持久化）" -ForegroundColor DarkGray
 Write-Host "[dev] 启动 wails dev -assetdir ./frontend/dist" -ForegroundColor Cyan
 Write-Host "[dev]   前端改动 → dist 重建（1~2s）→ wails 自动刷新窗口" -ForegroundColor DarkGray
 Write-Host "[dev]   Go 改动   → 自动重编译并重启应用" -ForegroundColor DarkGray
+Write-Host "[dev]   窗口白屏   → 多半是 devserver 端口 34115 被残留进程占用，Ctrl+C 重跑即可" -ForegroundColor DarkGray
 Write-Host "[dev]   退出：Ctrl+C" -ForegroundColor DarkGray
 Write-Host ""
 

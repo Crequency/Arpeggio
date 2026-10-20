@@ -13,8 +13,8 @@ import (
 )
 
 // RedirectStderr 把进程的 stderr（fd 2）和 stdout（fd 1）永久重定向到
-// ~/Library/Application Support/arpeggio/arpeggio.stderr.log（macOS）或
-// ~/.config/arpeggio/arpeggio.stderr.log（Linux）。
+// ~/Library/Application Support/Arpeggio(-dev)/arpeggio.stderr.log（macOS）或
+// ~/.config/Arpeggio(-dev)/arpeggio.stderr.log（Linux）。
 //
 // 为什么必须做：
 //   - .app 双击启动时 stderr 没人接收 → Go runtime 的 panic 栈、fatal error
@@ -30,11 +30,9 @@ import (
 func RedirectStderr() {
 	defer func() { _ = recover() }()
 
-	root, err := os.UserConfigDir()
-	if err != nil {
-		root = os.TempDir()
-	}
-	dir := filepath.Join(root, config.AppName)
+	// 用 config.DataRoot 而不是自己拼 os.UserConfigDir()+AppName：
+	// 否则开发实例的 panic 栈会写进生产实例的日志文件（反之亦然）。
+	dir := config.DataRoot()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return
 	}

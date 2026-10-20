@@ -20,6 +20,8 @@ import (
 	"sync"
 
 	"fyne.io/systray"
+
+	"github.com/Crequency/Arpeggio/internal/config"
 )
 
 var (
@@ -122,7 +124,7 @@ func Start(cb Callbacks) (cleanup func()) {
 	onReady := func() {
 		applyIcon()
 		systray.SetTitle("")
-		systray.SetTooltip("Arpeggio · 剪切板管理")
+		systray.SetTooltip(tooltip())
 
 		systray.SetOnTapped(func() {
 			if cb.OnShow != nil {
@@ -239,8 +241,14 @@ func SetVisible(show bool) {
 	// 重新添加图标后恢复图标和 tooltip
 	if show {
 		applyIcon()
-		systray.SetTooltip("Arpeggio · 剪切板管理")
+		systray.SetTooltip(tooltip())
 	}
+}
+
+// tooltip 返回托盘图标的提示文本。
+// 开发实例带 (dev) 后缀，与生产实例同时驻留时能一眼区分。
+func tooltip() string {
+	return config.DisplayName() + " · 剪切板管理"
 }
 
 // SetIconStyle 切换托盘/菜单栏图标风格。

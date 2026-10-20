@@ -138,7 +138,7 @@ func (a *App) startup(ctx context.Context) {
 	// 0) 初始化文件日志：~/AppData/Roaming/gopaste/gopaste.log（其它平台同理在 paths.Root 下）
 	a.initFileLogger(paths.Root)
 	bootProbeApp("startup: initFileLogger done")
-	a.log.Info("startup", "root", paths.Root, "os", runtime.GOOS)
+	a.log.Info("startup", "root", paths.Root, "os", runtime.GOOS, "dev", config.IsDev())
 
 	// 1) 加解密
 	key, err := crypto.LoadOrCreateKey(paths.Key)
@@ -170,6 +170,13 @@ func (a *App) startup(ctx context.Context) {
 	s := settings.Default()
 	if ss != nil {
 		s = ss.Get()
+	}
+
+	// 3.5) 开发实例：把与生产实例撞车的主热键错开（详见 devmode.go）。
+	// 数据目录、单实例锁、自启项的隔离分别在 config 与 appguard 里完成；
+	// 这里处理的是"两个实例同时活着就必然抢"的全局热键。
+	if a.applyDevHotkeyIsolation() {
+		s = a.settings.Get()
 	}
 
 	// 若用户配置了开机自启，启动时重新写一遍 OS 自启配置，
@@ -383,15 +390,22 @@ func (a *App) registerHotkey() {
 		if runtime.GOOS == "darwin" {
 			tabMod = "cmd"
 		}
+		// 开发实例：生产实例已经占了 alt+1..6（mac 上是 cmd+1..6），同一个组合键
+		// 在 OS 层是独占的，这里统一再加 shift 与之错开，保证两个实例的切 tab
+		// 快捷键都能用。
+		tabMods := []string{tabMod}
+		if config.IsDev() {
+			tabMods = append(tabMods, "shift")
+		}
 		tabKeys := []string{"1", "2", "3", "4", "5", "6"}
 		for i, k := range tabKeys {
 			idx := i + 1 // 跳过 0=全部，从 1 开始
 			key := k     // 闭包捕获，避免共享 loop var
-			if err := a.hotkey.Add(a.ctx, []string{tabMod}, key, func() {
+			if err := a.hotkey.Add(a.ctx, tabMods, key, func() {
 				a.showPanelAndSwitchTab(idx)
 			}); err != nil {
 				// 单个失败不影响其它（例如系统已被别的程序占用）
-				a.log.Warn("hotkey tab-key register failed", "err", err, "mod", tabMod, "key", key)
+				a.log.Warn("hotkey tab-key register failed", "err", err, "mods", tabMods, "key", key)
 			}
 		}
 	}
@@ -1615,7 +1629,8 @@ func (a *App) ExportDiagnostics() (string, error) {
 	var info strings.Builder
 	info.WriteString("=== Arpeggio Diagnostics ===\n")
 	info.WriteString(fmt.Sprintf("GeneratedAt : %s\n", time.Now().Format("2006-01-02 15:04:05 MST")))
-	info.WriteString(fmt.Sprintf("AppVersion  : %s\n", updater.Version))
+	info.WriteString(fmt.Sprintf("AppVersion  : %s\n", a.GetAppVersion()))
+	info.WriteString(fmt.Sprintf("BuildMode   : %s\n", buildMode()))
 	info.WriteString(fmt.Sprintf("GOOS        : %s\n", runtime.GOOS))
 	info.WriteString(fmt.Sprintf("GOARCH      : %s\n", runtime.GOARCH))
 	info.WriteString(fmt.Sprintf("GoVersion   : %s\n", runtime.Version()))
@@ -1897,7 +1912,12 @@ func (a *App) openWebsite() {
 }
 
 // GetAppVersion 返回当前应用版本（semver 字符串，形如 "0.1.0"）。
+// 开发实例追加 "-dev" 后缀：关于页、诊断包、日志里都能一眼看出是开发构建，
+// 避免拿开发实例的版本号去和线上发版比较。
 func (a *App) GetAppVersion() string {
+	if config.IsDev() {
+		return updater.Version + "-dev"
+	}
 	return updater.Version
 }
 
@@ -1912,12 +1932,18 @@ func (a *App) GetWebsite() string {
 // 避免弹错误弹窗；真实错误记录到日志。
 func (a *App) CheckForUpdate() updater.Result {
 	if a.ctx == nil {
-		return updater.Result{CurrentVersion: updater.Version}
+		return updater.Result{CurrentVersion: a.GetAppVersion()}
+	}
+	// 开发实例不做更新检查：版本号带 -dev 后缀（不是可比的 semver），
+	// 而且开发构建不该被引导去"升级"到线上版本。
+	if config.IsDev() {
+		a.log.Info("dev mode: skip update check")
+		return updater.Result{CurrentVersion: a.GetAppVersion()}
 	}
 	res, err := updater.Check(a.ctx, updater.Version)
 	if err != nil {
 		a.log.Warn("check for update", "err", err)
-		return updater.Result{CurrentVersion: updater.Version}
+		return updater.Result{CurrentVersion: a.GetAppVersion()}
 	}
 	return res
 }

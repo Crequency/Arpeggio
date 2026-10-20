@@ -23,17 +23,15 @@ const (
 )
 
 // RedirectStderr 把 stderr/stdout 重定向到
-// %APPDATA%\<AppName>\arpeggio.stderr.log。
+// %APPDATA%\<数据目录名>\arpeggio.stderr.log（生产 Arpeggio / 开发 Arpeggio-dev）。
 // Windows GUI 子系统（-H windowsgui）下无控制台，panic 栈会静默丢失；
 // 重定向到文件后可离线分析。
 func RedirectStderr() {
 	defer func() { _ = recover() }()
 
-	root, err := os.UserConfigDir()
-	if err != nil {
-		root = os.TempDir()
-	}
-	dir := filepath.Join(root, config.AppName)
+	// 用 config.DataRoot 而不是自己拼 os.UserConfigDir()+AppName：
+	// 否则开发实例的 panic 栈会写进生产实例的日志文件（反之亦然）。
+	dir := config.DataRoot()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return
 	}
