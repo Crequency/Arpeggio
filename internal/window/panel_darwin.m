@@ -14,7 +14,7 @@
 //   NSPanel 默认在带 NonactivatingPanel 样式时 canBecomeKeyWindow 返
 //   回 NO（这也是"不抢 active app"的关键机制之一）。但我们的面板里有
 //   搜索框 / 方向键导航 / 回车，必须能接收键盘。所以定义一个子类
-//   GoPasteNSPanel 显式把 canBecomeKeyWindow 覆盖成 YES：只要面板出现
+//   ArpeggioNSPanel 显式把 canBecomeKeyWindow 覆盖成 YES：只要面板出现
 //   就成为 key window（拿到键盘输入），但**因为有 NonactivatingPanel
 //   样式位，它并不成为 active application** —— 用户原本在编辑的那个
 //   app 仍然是 [NSApplication sharedApplication].active，Cmd+V 最终会
@@ -26,12 +26,12 @@
 #include <string.h>  // for strdup
 
 // ------------------------------------------------------------------
-// GoPasteNSPanel —— 空壳子类，仅重写 canBecomeKeyWindow / CanBecomeMain
+// ArpeggioNSPanel —— 空壳子类，仅重写 canBecomeKeyWindow / CanBecomeMain
 // ------------------------------------------------------------------
-@interface GoPasteNSPanel : NSPanel
+@interface ArpeggioNSPanel : NSPanel
 @end
 
-@implementation GoPasteNSPanel
+@implementation ArpeggioNSPanel
 - (BOOL)canBecomeKeyWindow  { return YES; }
 - (BOOL)canBecomeMainWindow { return NO;  }  // 不做 main，避免干扰 AppKit 的 main-window 逻辑
 @end
@@ -67,17 +67,17 @@ static const void *kPanelConvertedKey = &kPanelConvertedKey;
 static void convert_to_panel_on_main(NSString *title) {
     NSWindow *win = find_window(title);
     if (!win) {
-        NSLog(@"gopaste: convert_to_panel: window with title '%@' not found", title);
+        NSLog(@"arpeggio: convert_to_panel: window with title '%@' not found", title);
         return;
     }
 
     NSNumber *done = objc_getAssociatedObject(win, kPanelConvertedKey);
     if ([done boolValue]) return;
 
-    // 1) 改 class：NSWindow → GoPasteNSPanel（GoPasteNSPanel 继承自 NSPanel）。
+    // 1) 改 class：NSWindow → ArpeggioNSPanel（ArpeggioNSPanel 继承自 NSPanel）。
     //    object_setClass 仅修改 isa，对象内存布局保持兼容。NSPanel 没有比
     //    NSWindow 多加 ivar，所以这是安全的。
-    object_setClass(win, [GoPasteNSPanel class]);
+    object_setClass(win, [ArpeggioNSPanel class]);
 
     // 2) 加上 NonactivatingPanel 样式位。这一位就是"显示时不抢 active app"
     //    的关键。注意 setStyleMask 要保留原有的 Titled/Closable/Miniaturizable/Resizable。
@@ -130,7 +130,7 @@ static void convert_to_panel_on_main(NSString *title) {
 
     objc_setAssociatedObject(win, kPanelConvertedKey, @YES, OBJC_ASSOCIATION_RETAIN);
 
-    NSLog(@"gopaste: window '%@' converted to NonactivatingPanel", title);
+    NSLog(@"arpeggio: window '%@' converted to NonactivatingPanel", title);
 }
 
 // ------------------------------------------------------------------
@@ -155,7 +155,7 @@ static void run_on_main_async(void (^block)(void)) {
     }
 }
 
-void GoPasteConvertToNonactivatingPanel(const char *ctitle) {
+void ArpeggioConvertToNonactivatingPanel(const char *ctitle) {
     if (!ctitle) return;
     NSString *title = [NSString stringWithUTF8String:ctitle];
     // 转换涉及读取 NSApp.windows，AppKit 要求主线程。
@@ -168,7 +168,7 @@ void GoPasteConvertToNonactivatingPanel(const char *ctitle) {
 // 隐藏面板：用 orderOut: 而非 [NSApp hide] / setIsVisible:NO。
 // orderOut 只把窗口从屏幕上移除，不牵动 active application 状态；
 // 对 NonactivatingPanel 而言是正确配对。
-void GoPasteOrderOut(const char *ctitle) {
+void ArpeggioOrderOut(const char *ctitle) {
     if (!ctitle) return;
     NSString *title = [NSString stringWithUTF8String:ctitle];
     run_on_main_async(^{
@@ -194,7 +194,7 @@ void GoPasteOrderOut(const char *ctitle) {
 // MoveToActiveSpace（每次 show 主动跳到当前 active Space，更适合按需弹出
 // 的剪贴板面板）。详见 convert_to_panel_on_main 里的设置注释。
 //
-// 这里 GoPasteOrderFront 在每次 show 前**重新强制设置一次** collectionBehavior
+// 这里 ArpeggioOrderFront 在每次 show 前**重新强制设置一次** collectionBehavior
 // + floating level 作为兜底，原因：AppKit 在 makeKeyWindow / 全屏切换 /
 // Mission Control 等路径下会偶发性地清掉非默认的 collectionBehavior，导致
 // 面板"卡"在原 Space。幂等操作、无副作用，但能消除这类回归。
@@ -202,7 +202,7 @@ void GoPasteOrderOut(const char *ctitle) {
 // 另一个隐形坑：orderFrontRegardless 对 hidden window 才会触发"挪到当前
 // Space"的动作（前提是 MoveToActiveSpace 已设）。顺序不能反——必须先
 // setCollectionBehavior 再 orderFrontRegardless。
-void GoPasteOrderFront(const char *ctitle) {
+void ArpeggioOrderFront(const char *ctitle) {
     if (!ctitle) return;
     NSString *title = [NSString stringWithUTF8String:ctitle];
     run_on_main_async(^{
@@ -225,7 +225,7 @@ void GoPasteOrderFront(const char *ctitle) {
 
 // 交还键盘焦点给下面的应用：粘贴前调用一次，让目标应用成为 key window。
 // 不隐藏面板（Eco 的做法：resign 即可，hide 交给后续动作或让用户感知）。
-void GoPasteResignKey(const char *ctitle) {
+void ArpeggioResignKey(const char *ctitle) {
     if (!ctitle) return;
     NSString *title = [NSString stringWithUTF8String:ctitle];
     run_on_main_async(^{
@@ -236,11 +236,11 @@ void GoPasteResignKey(const char *ctitle) {
     });
 }
 
-// GoPasteIsWindowKey 检查指定 title 的窗口当前是否是 keyWindow。
+// ArpeggioIsWindowKey 检查指定 title 的窗口当前是否是 keyWindow。
 // 返回 1 (true) / 0 (false)。
-// 供热键回调使用：若面板是 keyWindow，说明用户正在与 GoPaste 交互，
+// 供热键回调使用：若面板是 keyWindow，说明用户正在与 Arpeggio 交互，
 // 此时不应再触发全局热键动作（如 togglePanel），避免与前端输入法组合冲突。
-int GoPasteIsWindowKey(const char *ctitle) {
+int ArpeggioIsWindowKey(const char *ctitle) {
     if (!ctitle) return 0;
     __block int isKey = 0;
     NSString *title = [NSString stringWithUTF8String:ctitle];
@@ -253,27 +253,27 @@ int GoPasteIsWindowKey(const char *ctitle) {
     return isKey;
 }
 
-// 弹出系统对话框前临时激活 GoPaste。
+// 弹出系统对话框前临时激活 Arpeggio。
 // NonactivatingPanel 不是 active app，SaveFileDialog / OpenFileDialog 等
 // NSSavePanel 需要 active app 才能正常显示并接收输入。
 // 使用同步调用确保激活完成后再返回，调用方才能弹出对话框。
-void GoPasteActivateForDialog(void) {
+void ArpeggioActivateForDialog(void) {
     run_on_main_sync(^{
         [[NSApplication sharedApplication] activateIgnoringOtherApps:YES];
     });
 }
 
 // 对话框关闭后将激活状态交还给上一个前台应用。
-void GoPasteDeactivateAfterDialog(void) {
+void ArpeggioDeactivateAfterDialog(void) {
     run_on_main_async(^{
         [[NSApplication sharedApplication] deactivate];
     });
 }
 
-// GoPasteSaveFileDialog 在主线程内原子执行：激活 → NSSavePanel → 恢复。
+// ArpeggioSaveFileDialog 在主线程内原子执行：激活 → NSSavePanel → 恢复。
 // 避免 Wails SaveFileDialog 跨线程 dispatch 导致激活状态在弹框前丢失。
 // 返回用户选择的路径（C 字符串，调用方需 free），取消返回 NULL。
-char *GoPasteSaveFileDialog(const char *title, const char *defaultName) {
+char *ArpeggioSaveFileDialog(const char *title, const char *defaultName) {
     __block char *result = NULL;
     run_on_main_sync(^{
         // 激活应用，让 NSSavePanel 能正常显示

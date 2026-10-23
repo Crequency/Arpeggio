@@ -74,9 +74,9 @@ var iconGrayICO []byte
 var iconPNG []byte
 
 // iconTemplatePNG 模板图标（保留备用）：
-//   - 背景完全透明，主体为黑色 "P" 剪影；
+//   - 背景完全透明，主体为黑色音符剪影；
 //   - 系统会按菜单栏深浅主题自动反色渲染。
-// 由 scripts/gen_tray_icon.go 生成，尺寸 44×44（22pt @2x）。
+// 由 scripts/gen-icons.py 生成，尺寸 44×44（22pt @2x）。
 //
 // 当前 darwin 走的是 iconColorPNG（彩色），与 dock 图标视觉一致。
 // 如要恢复"自适应深浅模式"的规范做法，把 applyIcon() 里 darwin 分支
@@ -86,7 +86,7 @@ var iconPNG []byte
 var iconTemplatePNG []byte
 
 // iconColorPNG 彩色 macOS 状态栏图标：
-//   - 由 scripts/gen_appicon.py 从 build/appicon.src.png 缩放生成；
+//   - 由 scripts/gen-icons.py 从 build/arpeggio-logo.svg 渲染；
 //   - 尺寸 88×88（22pt @4x），自带圆角；
 //   - 走 SetIcon（非 template），系统不会再染色，所见即所得。
 //
@@ -94,7 +94,7 @@ var iconTemplatePNG []byte
 var iconColorPNG []byte
 
 // iconGrayPNG 灰色系 macOS 状态栏图标：
-//   - 由 scripts/gen_tray_icon_gray.py 从 build/appicon.src.png 灰度转换生成；
+//   - 由 scripts/gen-icons.py 从 build/arpeggio-mark.svg 灰色剪影渲染；
 //   - 尺寸 44×44，适合不需要彩色强调色的场景。
 //
 //go:embed icons/tray-gray.png
@@ -215,7 +215,7 @@ func applyIcon() {
 // CanToggle 返回当前平台是否支持"不重启进程"地切换托盘图标显隐。
 //
 //   - Windows：true（通过 Shell_NotifyIcon NIM_DELETE/NIM_ADD 平滑切换）
-//   - macOS：true（通过 GoPasteStatusItemInstall/Uninstall 平滑切换）
+//   - macOS：true（通过 ArpeggioStatusItemInstall/Uninstall 平滑切换）
 //   - Linux：false（fyne.io/systray 未暴露隐藏 API，需要重启）
 func CanToggle() bool {
 	return runtime.GOOS == "windows" || runtime.GOOS == "darwin"

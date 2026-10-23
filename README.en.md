@@ -6,12 +6,12 @@
 
 **A lightweight, fast, and secure cross-platform clipboard manager**
 
-[![Release](https://img.shields.io/github/v/release/GoPaste/GoPaste?style=flat-square&logo=github)](https://github.com/GoPaste/GoPaste/releases)
-[![License](https://img.shields.io/github/license/GoPaste/GoPaste?style=flat-square)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue?style=flat-square)](https://github.com/GoPaste/GoPaste/releases)
-[![Go](https://img.shields.io/badge/Go-1.22+-00ADD8?style=flat-square&logo=go)](https://golang.org)
+[![Release](https://img.shields.io/github/v/release/Crequency/Arpeggio?style=flat-square&logo=github)](https://github.com/Crequency/Arpeggio/releases)
+[![License](https://img.shields.io/github/license/Crequency/Arpeggio?style=flat-square)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue?style=flat-square)](https://github.com/Crequency/Arpeggio/releases)
+[![Go](https://img.shields.io/badge/Go-1.25-00ADD8?style=flat-square&logo=go)](https://golang.org)
 
-[简体中文](README.md) · [English](#) · [Website](https://gopaste.wetools.cc/)
+[简体中文](README.md) · [English](#) · [Project](https://github.com/Crequency/Arpeggio)
 
 </div>
 
@@ -37,7 +37,7 @@
 
 ## 📦 Download
 
-Visit [GitHub Releases](https://github.com/GoPaste/GoPaste/releases) to download the latest version.
+Visit [GitHub Releases](https://github.com/Crequency/Arpeggio/releases) to download the latest version.
 
 | Platform | File | Notes |
 |----------|------|-------|
@@ -112,7 +112,7 @@ Visit [GitHub Releases](https://github.com/GoPaste/GoPaste/releases) to download
 <details>
 <summary>Emoji Picker</summary>
 
-![Emoji Picker](./assets/images/gopaste_emoji.png)
+![Emoji Picker](./assets/images/emoji-picker.png)
 
 </details>
 
@@ -170,12 +170,12 @@ The system will prompt you the first time you trigger a paste — just follow th
 
 Issues and Pull Requests are welcome!
 
-- **Bug reports** → [GitHub Issues](https://github.com/GoPaste/GoPaste/issues)
-- **Feature requests** → [GitHub Discussions](https://github.com/GoPaste/GoPaste/discussions)
+- **Bug reports** → [GitHub Issues](https://github.com/Crequency/Arpeggio/issues)
+- **Feature requests** → [GitHub Discussions](https://github.com/Crequency/Arpeggio/discussions)
 - **Developer guide** → See [CONTRIBUTING.md](docs/CONTRIBUTING.md) (coming soon)
 
 ---
 
 ## 📄 License
 
-[Apache-2.0](LICENSE) © 2026 larkwins
+[Apache-2.0](LICENSE) © 2026 Dynesshely

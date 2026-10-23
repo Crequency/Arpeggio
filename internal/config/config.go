@@ -10,17 +10,8 @@ import (
 // AppName 数据目录名。
 const AppName = "Arpeggio"
 
-// legacyAppName 是改名（GoPaste → Arpeggio）之前的数据目录名。
-// 首次运行会把该目录下的用户数据复制到新目录；旧目录原样保留，作为可回滚的备份。
-const legacyAppName = "GoPaste"
-
-// legacyDBName 是改名之前的数据库文件名（新名为 arpeggio.db）。
-const legacyDBName = "gopaste.db"
-
-// Website 官网地址（程序内所有引用官网链接的地方都从这里读取）。
-//
-// TODO(fork): 该地址仍指向上游项目的官网，自有发行版应替换为自己的站点。
-const Website = "https://gopaste.wetools.cc/"
+// Website 项目主页（程序内所有引用官网链接的地方都从这里读取）。
+const Website = "https://github.com/Crequency/Arpeggio"
 
 // Paths 运行期路径集合。
 // root 的取值：生产实例 <config>/Arpeggio，开发实例 <config>/Arpeggio-dev。
@@ -69,8 +60,6 @@ func resolvePathsAt(baseDir, prefix string) (*Paths, error) {
 	if IsDev() {
 		// 开发实例：首次启动继承生产实例的配置（生产目录只读）。
 		seedDevData(baseDir, prefix, root)
-	} else {
-		migrateLegacyData(baseDir, root)
 	}
 
 	p := &Paths{
@@ -87,32 +76,6 @@ func resolvePathsAt(baseDir, prefix string) (*Paths, error) {
 		}
 	}
 	return p, nil
-}
-
-// migrateLegacyData 把旧品牌目录（baseDir/GoPaste）里的用户数据复制到新目录。
-//
-// 语义边界（修改前请三思）：
-//   - 只复制，从不移动或删除旧目录——旧目录始终保留为可回滚的备份；
-//   - 目标已存在同名文件时绝不覆盖（依赖 O_EXCL）；
-//   - 任何失败都静默返回，交由下次启动重试——迁移绝不能阻断应用启动。
-func migrateLegacyData(baseDir, newRoot string) {
-	legacyRoot := filepath.Join(baseDir, legacyAppName)
-	if fi, err := os.Stat(legacyRoot); err != nil || !fi.IsDir() {
-		return
-	}
-	// 新目录里已经有数据库，说明迁移过了或本来就是全新安装。
-	if _, err := os.Stat(filepath.Join(newRoot, "arpeggio.db")); err == nil {
-		return
-	}
-	if err := os.MkdirAll(newRoot, 0o700); err != nil {
-		return
-	}
-	// 数据库同时改名：gopaste.db → arpeggio.db
-	copyFileIfAbsent(filepath.Join(legacyRoot, legacyDBName), filepath.Join(newRoot, "arpeggio.db"))
-	// 以下文件名保持不变
-	copyFileIfAbsent(filepath.Join(legacyRoot, "key.hex"), filepath.Join(newRoot, "key.hex"))
-	copyFileIfAbsent(filepath.Join(legacyRoot, "settings.json"), filepath.Join(newRoot, "settings.json"))
-	copyDirIfAbsent(filepath.Join(legacyRoot, "images"), filepath.Join(newRoot, "images"))
 }
 
 // copyFileIfAbsent 复制单个文件；目标已存在或任何一步失败都静默跳过。

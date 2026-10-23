@@ -170,7 +170,7 @@ func (w *Watcher) handle(t types.ItemType, raw []byte) {
 	//   - 非 darwin：golang.design/x/clipboard.Watch 内部同样只比较 changeCount
 	//     变化，不会重放启动前的残留。
 	// 若在此再加 bootstrapped 吞掉首帧，会误伤用户启动后的第一次真正复制
-	// （表现为首次复制不同步到 GoPaste）。
+	// （表现为首次复制不同步到 Arpeggio）。
 
 	item := types.Item{
 		Hash:      hash,

@@ -8,7 +8,7 @@
 
 #import <Cocoa/Cocoa.h>
 
-void GoPasteSetDockVisible(int visible) {
+void ArpeggioSetDockVisible(int visible) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (visible) {
             [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];

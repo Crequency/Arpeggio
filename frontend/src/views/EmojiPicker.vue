@@ -118,7 +118,7 @@ const scrollTop = ref(0)
 const containerHeight = ref(400)
 
 // Frequently used (stored in localStorage)
-const FREQ_KEY = 'gopaste-emoji-freq'
+const FREQ_KEY = 'arpeggio-emoji-freq'
 const MAX_FREQ = 32
 
 // ─── Skin tone ──────────────────────────────────────────────────
@@ -138,7 +138,7 @@ const MAX_FREQ = 32
 // Only tones the user actually selects are ever built.
 //
 // Values: 0 = default yellow, 1..5 = Fitzpatrick 1-2 (light) through 6 (dark)
-const TONE_KEY = 'gopaste-emoji-skin-tone'
+const TONE_KEY = 'arpeggio-emoji-skin-tone'
 type SkinTone = 0 | 1 | 2 | 3 | 4 | 5
 const skinTone = ref<SkinTone>(((): SkinTone => {
   const raw = parseInt(localStorage.getItem(TONE_KEY) || '0', 10)
@@ -583,7 +583,7 @@ async function waitForContainer(maxAttempts = 30): Promise<HTMLDivElement | null
 // render time a cell is just a <span> with `background-image: url(sprite)`
 // + a (col,row) offset — pure GPU blit, no font shaping, no network.
 //
-// Layout & data shape MUST match scripts/build-emoji-sprite.mjs exactly,
+// Layout & data shape MUST match assets/emoji-sprite/build-meta.json exactly,
 // because the runtime computes (col,row) from the cell's linear index
 // without any manifest. If you change SPRITE_COLS or the cell pixel size
 // here, change them there and re-run `npm run build:emoji`.

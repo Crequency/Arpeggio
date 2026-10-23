@@ -7,15 +7,15 @@
   "frontend:dev:watcher": "",
   "frontend:dev:serverUrl": "",
   "author": {
-    "name": "larkwins",
-    "email": "larkwins@qq.com"
+    "name": "Dynesshely",
+    "email": "dynesshely@gmail.com"
   },
   "info": {
-    "companyName": "larkwins",
+    "companyName": "Dynesshely",
     "productName": "Arpeggio",
     "productVersion": "0.1.1",
-    "copyright": "Copyright © 2026 larkwins",
+    "copyright": "Copyright © 2026 Dynesshely",
     "comments": "跨平台剪切板管理工具",
-    "website": "https://gopaste.wetools.cc/"
+    "website": "https://github.com/Crequency/Arpeggio"
   }
 }

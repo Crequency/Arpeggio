@@ -13,28 +13,15 @@ import (
 const (
 	keyringService = "arpeggio"
 	keyringUser    = "dek" // Data Encryption Key
-
-	// legacyKeyringService 是改名（GoPaste → Arpeggio）之前的钥匙串服务名。
-	// 命中时会把密钥顺带写入新服务名完成一次性迁移；旧条目保留不删，便于回滚。
-	legacyKeyringService = "gopaste"
 )
 
 // LoadOrCreateKey 返回持久化的 32 字节数据密钥。
 //
 // 优先从系统 Keychain 读取；不可用时落盘到 fallbackPath（应为用户数据目录内权限 0600 的文件）。
-// 首次调用会自动生成并持久化。
-//
-// 读取顺序：新服务名 → 旧服务名（改名迁移）→ 回退文件 → 生成新密钥。
+// 首次调用会自动生成并持久化。读取顺序：Keychain → 回退文件 → 生成新密钥。
 func LoadOrCreateKey(fallbackPath string) ([]byte, error) {
 	// 1) 尝试当前 Keychain
 	if k, ok := keyFromKeyring(keyringService); ok {
-		return k, nil
-	}
-
-	// 1b) 尝试旧服务名：改名后首次启动时把 DEK 迁移到新服务名。
-	//     旧条目不删除——万一需要回滚到旧版本，密钥仍在。
-	if k, ok := keyFromKeyring(legacyKeyringService); ok {
-		_ = keyring.Set(keyringService, keyringUser, hex.EncodeToString(k))
 		return k, nil
 	}
 

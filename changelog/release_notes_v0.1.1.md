@@ -1,6 +1,6 @@
 ## Arpeggio v0.1.1
 
-Arpeggio 是 GoPaste 的 fork，自 v0.1.1 起作为独立项目发布：历史提交已 squash 为一条基线，版本号重新从 0.1.x 起算。
+Arpeggio 自 v0.1.1 起作为独立项目发布：历史提交已 squash 为一条基线，版本号重新从 0.1.x 起算。
 
 ### ✨ 新特性
 

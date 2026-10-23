@@ -6,12 +6,12 @@
 
 **轻量、快速、安全的跨平台剪贴板管理工具**
 
-[![Release](https://img.shields.io/github/v/release/GoPaste/GoPaste?style=flat-square&logo=github)](https://github.com/GoPaste/GoPaste/releases)
-[![License](https://img.shields.io/github/license/GoPaste/GoPaste?style=flat-square)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue?style=flat-square)](https://github.com/GoPaste/GoPaste/releases)
-[![Go](https://img.shields.io/badge/Go-1.22+-00ADD8?style=flat-square&logo=go)](https://golang.org)
+[![Release](https://img.shields.io/github/v/release/Crequency/Arpeggio?style=flat-square&logo=github)](https://github.com/Crequency/Arpeggio/releases)
+[![License](https://img.shields.io/github/license/Crequency/Arpeggio?style=flat-square)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue?style=flat-square)](https://github.com/Crequency/Arpeggio/releases)
+[![Go](https://img.shields.io/badge/Go-1.25-00ADD8?style=flat-square&logo=go)](https://golang.org)
 
-[简体中文](#) · [English](README.en.md) · [官网](https://gopaste.wetools.cc/)
+[简体中文](#) · [English](README.en.md) · [项目主页](https://github.com/Crequency/Arpeggio)
 
 </div>
 
@@ -37,7 +37,7 @@
 
 ## 📦 下载安装
 
-前往 [GitHub Releases](https://github.com/GoPaste/GoPaste/releases) 下载最新版本。
+前往 [GitHub Releases](https://github.com/Crequency/Arpeggio/releases) 下载最新版本。
 
 | 平台 | 文件 | 备注 |
 |------|------|------|
@@ -112,7 +112,7 @@
 <details>
 <summary>Emoji选择器</summary>
 
-![Emoji选择器](./assets/images/gopaste_emoji.png)
+![Emoji选择器](./assets/images/emoji-picker.png)
 
 </details>
 
@@ -168,12 +168,12 @@ Arpeggio 通过模拟 `Cmd+V` 将内容粘贴到目标应用，需要「辅助�
 
 欢迎提交 Issue 和 Pull Request！
 
-- **Bug 反馈** → [GitHub Issues](https://github.com/GoPaste/GoPaste/issues)
-- **功能建议** → [GitHub Discussions](https://github.com/GoPaste/GoPaste/discussions)
+- **Bug 反馈** → [GitHub Issues](https://github.com/Crequency/Arpeggio/issues)
+- **功能建议** → [GitHub Discussions](https://github.com/Crequency/Arpeggio/discussions)
 - **开发指南** → 参阅 [CONTRIBUTING.md](docs/CONTRIBUTING.md)（即将补充）
 
 ---
 
 ## 📄 License
 
-[Apache-2.0](LICENSE) © 2026 larkwins
+[Apache-2.0](LICENSE) © 2026 Dynesshely

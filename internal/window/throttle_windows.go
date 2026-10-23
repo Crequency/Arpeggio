@@ -12,7 +12,7 @@ import (
 // ===========================================================================
 //
 // 现象（已观察到多次）：
-//   - GoPaste 长时间不显示窗口（30 分钟～几小时）后，热键唤起无响应
+//   - Arpeggio 长时间不显示窗口（30 分钟～几小时）后，热键唤起无响应
 //   - 进程还在、托盘图标还在、boot.log 里能看到 hotkey goroutine 跑了
 //     一两行 syscall（focus: captured prev window），但进入 togglePanel
 //     执行到中间 (positionWindow / setVisible 之间) 就停住
@@ -23,7 +23,7 @@ import (
 // 根因：
 //   Windows 11 的 Power Throttling / EcoQoS 默认会对"看起来不重要的
 //   后台进程"做激进节流，长时间空闲且没有 foreground window 时，可能
-//   把进程的所有线程进入 suspended 状态。GoPaste 是托盘常驻应用，
+//   把进程的所有线程进入 suspended 状态。Arpeggio 是托盘常驻应用，
 //   90% 时间没有可见窗口，正好是 OS 判断的高节流候选。
 //
 // 修复：

@@ -81,31 +81,6 @@ func TestResolvePathsAtProduction(t *testing.T) {
 	}
 }
 
-func TestResolvePathsAtProductionMigratesLegacyBrand(t *testing.T) {
-	base := t.TempDir()
-	t.Setenv("ARPEGGIO_DEV", "0")
-
-	legacy := filepath.Join(base, legacyAppName)
-	writeFile(t, filepath.Join(legacy, legacyDBName), "legacy-db")
-	writeFile(t, filepath.Join(legacy, "settings.json"), `{"theme":"light"}`)
-	writeFile(t, filepath.Join(legacy, "images", "a.png"), "png")
-
-	p, err := resolvePathsAt(base, "")
-	if err != nil {
-		t.Fatalf("resolvePathsAt: %v", err)
-	}
-	if got, _ := os.ReadFile(p.DB); string(got) != "legacy-db" {
-		t.Fatalf("legacy db not migrated, got %q", got)
-	}
-	if got, _ := os.ReadFile(filepath.Join(p.Images, "a.png")); string(got) != "png" {
-		t.Fatalf("legacy image not migrated, got %q", got)
-	}
-	// 旧目录必须原样保留，作为可回滚备份。
-	if _, err := os.Stat(filepath.Join(legacy, legacyDBName)); err != nil {
-		t.Fatalf("legacy dir must stay intact: %v", err)
-	}
-}
-
 func TestResolvePathsAtDevSeedsSettingsOnly(t *testing.T) {
 	base := t.TempDir()
 	t.Setenv("ARPEGGIO_DEV", "1")

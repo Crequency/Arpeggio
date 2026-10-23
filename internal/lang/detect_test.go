@@ -35,13 +35,13 @@ func TestDetect(t *testing.T) {
 			// 中英混合的 markdown 笔记：含 **bold** + autolink + ![img] + > 引用
 			// CJK 占比 < 30%，过去走不进 markdown 分支，被错判 Code。
 			name: "mixed-cjk-markdown-with-strong-signals",
-			src: `折腾了挺长时间，终于把这个小工具做到了一个自己觉得能用的状态，拿出来分享一下。 > GoPaste 是一款轻量、安全、开源的剪贴板管理工具，自动记录复制历史并本地加密存储，按快捷键即可秒搜秒粘，支持 Windows、macOS 和 Linux。 > > 项目地址：**<https://github.com/GoPaste/GoPaste>** > > ![gopaste-poster](https://example.com/poster.png)`,
+			src: `折腾了挺长时间，终于把这个小工具做到了一个自己觉得能用的状态，拿出来分享一下。 > Arpeggio 是一款轻量、安全、开源的剪贴板管理工具，自动记录复制历史并本地加密存储，按快捷键即可秒搜秒粘，支持 Windows、macOS 和 Linux。 > > 项目地址：**<https://github.com/Crequency/Arpeggio>** > > ![arpeggio-poster](https://example.com/poster.png)`,
 			wantOne: []string{"markdown"},
 		},
 		{
 			// 纯英文的 markdown README：靠 # 标题 + - 列表 + ``` 围栏命中
 			name: "english-markdown-readme",
-			src: "# GoPaste\n\nA lightweight clipboard manager.\n\n## Features\n\n- cross platform\n- encrypted storage\n\n```bash\nmake dev\n```\n",
+			src: "# Arpeggio\n\nA lightweight clipboard manager.\n\n## Features\n\n- cross platform\n- encrypted storage\n\n```bash\nmake dev\n```\n",
 			wantOne: []string{"markdown"},
 		},
 		{
@@ -96,7 +96,7 @@ App.js:54 Uncaught TypeError: Cannot read properties of undefined (reading 'main
 			name: "go-source-with-markdown-literals-must-be-go",
 			src: "package lang\n\nimport \"testing\"\n\nfunc TestFoo(t *testing.T) {\n" +
 				"\tcases := []string{\n" +
-				"\t\t`**<https://github.com/GoPaste/GoPaste>**`,\n" +
+				"\t\t`**<https://github.com/Crequency/Arpeggio>**`,\n" +
 				"\t\t`![poster](https://example.com/poster.png)`,\n" +
 				"\t\t`[link](https://example.com)`,\n" +
 				"\t}\n" +

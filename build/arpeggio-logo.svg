@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>Arpeggio</title>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0B6CF2"/>
+      <stop offset="1" stop-color="#46B4FF"/>
+    </linearGradient>
+  </defs>
+  <!-- 圆角方块（四角透明，符合 Windows/macOS 应用图标惯例） -->
+  <rect x="0" y="0" width="1024" height="1024" rx="228" fill="url(#tile)"/>
+  <!-- 主体：三枚上行的连桁音符 —— 琶音（arpeggio）的意象：
+       三个音依次升高、由同一根符桁串起，既表示“音乐”，也表示“逐级上行”。 -->
+  <g fill="#FFFFFF">
+    <!-- 符干 -->
+    <rect x="339" y="456" width="30" height="326" rx="15"/>
+    <rect x="559" y="326" width="30" height="326" rx="15"/>
+    <rect x="779" y="196" width="30" height="326" rx="15"/>
+    <!-- 符桁（beaming）：连接三根符干顶部 -->
+    <path d="M354 456 L 794 196" stroke="#FFFFFF" stroke-width="74" stroke-linecap="round"/>
+    <!-- 符头 -->
+    <ellipse cx="296" cy="772" rx="86" ry="64" transform="rotate(-20 296 772)"/>
+    <ellipse cx="516" cy="642" rx="86" ry="64" transform="rotate(-20 516 642)"/>
+    <ellipse cx="736" cy="512" rx="86" ry="64" transform="rotate(-20 736 512)"/>
+  </g>
+</svg>

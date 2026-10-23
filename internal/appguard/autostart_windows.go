@@ -17,7 +17,7 @@ const runKeyPath = `Software\Microsoft\Windows\CurrentVersion\Run`
 
 // autostartCommand 生成写入注册表的命令字符串，形如：
 //
-//	"C:\Users\xxx\AppData\Local\Programs\GoPaste\gopaste.exe" --silent-start
+//	"C:\Users\xxx\AppData\Local\Programs\Arpeggio\arpeggio.exe" --silent-start
 //
 // 可执行路径两侧加双引号，避免路径含空格时 shell 解析出错。
 func autostartCommand() (string, error) {

@@ -5,9 +5,9 @@ package tray
 /*
 #cgo LDFLAGS: -framework Cocoa
 
-extern void GoPasteStatusItemInstall(const unsigned char *icon_png, int icon_len);
-extern void GoPasteStatusItemUninstall(void);
-extern void GoPasteStatusItemSetIcon(const unsigned char *icon_png, int icon_len, int isTemplate);
+extern void ArpeggioStatusItemInstall(const unsigned char *icon_png, int icon_len);
+extern void ArpeggioStatusItemUninstall(void);
+extern void ArpeggioStatusItemSetIcon(const unsigned char *icon_png, int icon_len, int isTemplate);
 */
 import "C"
 import "unsafe"
@@ -76,13 +76,13 @@ func installStatusItem(cb Callbacks, iconPNG []byte) func() {
 
 	if len(iconPNG) > 0 {
 		ptr := (*C.uchar)(unsafe.Pointer(&iconPNG[0]))
-		C.GoPasteStatusItemInstall(ptr, C.int(len(iconPNG)))
+		C.ArpeggioStatusItemInstall(ptr, C.int(len(iconPNG)))
 	} else {
-		C.GoPasteStatusItemInstall(nil, 0)
+		C.ArpeggioStatusItemInstall(nil, 0)
 	}
 
 	return func() {
-		C.GoPasteStatusItemUninstall()
+		C.ArpeggioStatusItemUninstall()
 	}
 }
 
@@ -97,7 +97,7 @@ func setStatusItemIcon(iconPNG []byte, isTemplate bool) {
 		t = 1
 	}
 	ptr := (*C.uchar)(unsafe.Pointer(&iconPNG[0]))
-	C.GoPasteStatusItemSetIcon(ptr, C.int(len(iconPNG)), t)
+	C.ArpeggioStatusItemSetIcon(ptr, C.int(len(iconPNG)), t)
 }
 
 // currentIconStyle 记录当前图标风格，showStatusItem 重建时使用。
@@ -110,10 +110,10 @@ func showStatusItem() {
 		icon = iconGrayPNG
 	}
 	ptr := (*C.uchar)(unsafe.Pointer(&icon[0]))
-	C.GoPasteStatusItemInstall(ptr, C.int(len(icon)))
+	C.ArpeggioStatusItemInstall(ptr, C.int(len(icon)))
 }
 
 // hideStatusItem 从菜单栏移除图标（幂等）。
 func hideStatusItem() {
-	C.GoPasteStatusItemUninstall()
+	C.ArpeggioStatusItemUninstall()
 }

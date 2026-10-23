@@ -74,7 +74,7 @@ type guiThreadInfo struct {
 // 为什么要额外记 focusHwnd：
 // GetForegroundWindow 返回的是顶层窗口（如资源管理器的 CabinetWClass）。
 // 仅用 SetForegroundWindow 激活顶层窗口时，键盘焦点会交给该窗口"记忆的默认
-// 控件"。GoPaste 反复抢焦点/还焦点后，这个记忆会漂移到工具栏按钮（如
+// 控件"。Arpeggio 反复抢焦点/还焦点后，这个记忆会漂移到工具栏按钮（如
 // 资源管理器"新建"），导致粘贴键 Shift+Insert 落到按钮上而非文件列表，
 // 表现为"第一次能粘、后面粘不出"。记录并精确恢复真实焦点子控件可根治。
 type PreviousWindow struct {
@@ -102,14 +102,14 @@ func CapturePreviousWindow() (PreviousWindow, error) {
 
 	// 抢占式抑制焦点框（根治"新建蓝框闪一下"）：
 	// 此刻目标窗口仍是前台、正常处理消息，先把它的 UI 状态设为"不显示键盘
-	// 焦点提示"。后面粘贴流程 WindowHide(GoPaste) 会触发系统自动激活该窗口，
+	// 焦点提示"。后面粘贴流程 WindowHide(Arpeggio) 会触发系统自动激活该窗口，
 	// 因为它此时已是 hide-focus 状态，激活瞬间根本不会绘制默认控件（资源管理器
 	// "新建"）的焦点框——从根本上消除竞态。放在这里比放在 RestorePreviousWindow
 	// 更可靠：后者发生在 WindowHide 之后，已有 20ms 空窗期可能让焦点框先被画出来。
 	suppressFocusRect(pw.hwnd)
 
 	// 取前台窗口所属 GUI 线程当前聚焦的子控件（文件列表 / 编辑框等）。
-	// 这一步此时 GoPaste 还没抢焦点，前台仍是目标应用，拿到的就是用户
+	// 这一步此时 Arpeggio 还没抢焦点，前台仍是目标应用，拿到的就是用户
 	// 上一次操作停留的控件——正是我们希望粘贴键作用的地方。
 	if tid, _, _ := procGetWindowThreadPID.Call(r, 0); tid != 0 {
 		var gui guiThreadInfo

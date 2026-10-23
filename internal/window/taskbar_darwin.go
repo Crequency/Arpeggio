@@ -5,7 +5,7 @@ package window
 /*
 #cgo LDFLAGS: -framework Cocoa
 
-extern void GoPasteSetDockVisible(int visible);
+extern void ArpeggioSetDockVisible(int visible);
 */
 import "C"
 
@@ -20,5 +20,5 @@ func SetTaskbarVisible(hwnd uintptr, visible bool) {
 	if visible {
 		v = 1
 	}
-	C.GoPasteSetDockVisible(v)
+	C.ArpeggioSetDockVisible(v)
 }

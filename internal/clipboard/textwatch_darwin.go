@@ -18,7 +18,7 @@ import (
 //   _updateTypeCacheIfNeeded 枚举 _typeArray 时被另一线程 setData: 改动 →
 //     NSGenericException "Collection mutated while being enumerated"
 //     → terminate handler → abort() → SIGABRT，进程整个消失。
-//   表现：用户点击粘贴，gopaste 进程"闪退" 1-2 次内必现，无 panic 栈。
+//   表现：用户点击粘贴，arpeggio 进程"闪退" 1-2 次内必现，无 panic 栈。
 //
 // 本实现轮询 changeCount，仅在变化时通过 pasteboardQueue 串行读字符串，
 // 与 file/image watcher / CopyToClipboard 完全互斥，根除竞态。

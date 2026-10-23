@@ -31,7 +31,7 @@
 // 新的 show_menu 实现。self 就是 SystrayAppDelegate 实例；我们通过
 // KVC 取到它持有的 NSStatusItem 和 NSMenu（这两个 ivar 名字是 systray
 // 源码里写死的：statusItem / menu）。
-static void gopaste_patched_show_menu(id self, SEL _cmd) {
+static void arpeggio_patched_show_menu(id self, SEL _cmd) {
     NSStatusItem *statusItem = [self valueForKey:@"statusItem"];
     NSMenu       *menu       = [self valueForKey:@"menu"];
     if (!statusItem || !menu) {
@@ -59,7 +59,7 @@ static void gopaste_patched_show_menu(id self, SEL _cmd) {
 // systray 会在 applicationDidFinishLaunching 里才真正用到 show_menu；
 // 我们这里发生在更早，只要替换成功，后续所有 show_menu 调用都走新逻辑。
 __attribute__((constructor))
-static void gopaste_install_menu_fix(void) {
+static void arpeggio_install_menu_fix(void) {
     Class cls = NSClassFromString(@"SystrayAppDelegate");
     if (!cls) {
         // systray 尚未被链接进来（理论上同一 bundle 内不应出现），直接放弃。
@@ -71,5 +71,5 @@ static void gopaste_install_menu_fix(void) {
         return;
     }
     // 签名：void (id self, SEL _cmd) → "v@:"
-    method_setImplementation(m, (IMP)gopaste_patched_show_menu);
+    method_setImplementation(m, (IMP)arpeggio_patched_show_menu);
 }

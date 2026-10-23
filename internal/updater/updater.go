@@ -11,7 +11,7 @@ import (
 )
 
 // Repo 指定 GitHub 仓库，形如 "owner/name"。
-const Repo = "larkwins/gopaste"
+const Repo = "Crequency/Arpeggio"
 
 // Result 是一次检测的结果。HasUpdate=false 表示已是最新。
 type Result struct {

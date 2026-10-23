@@ -5,8 +5,8 @@ import "github.com/Crequency/Arpeggio/internal/config"
 // 开机自启 API（跨平台，由平台相关文件提供具体实现）：
 //   - autostart_windows.go  写入 HKCU\Software\Microsoft\Windows\CurrentVersion\Run（纯 Go，无 cgo）
 //   - autostart_unix.go     使用 github.com/emersion/go-autostart
-//                           ·macOS: ~/Library/LaunchAgents/gopaste.plist
-//                           ·Linux: ~/.config/autostart/gopaste.desktop
+//                           ·macOS: ~/Library/LaunchAgents/arpeggio.plist
+//                           ·Linux: ~/.config/autostart/arpeggio.desktop
 //
 // 启动时附加 --silent-start 参数，配合 main.go 中的静默启动逻辑，
 // 开机自启时不会直接弹出窗口，仅加载到后台。
@@ -17,7 +17,7 @@ import "github.com/Crequency/Arpeggio/internal/config"
 // SetAutoStart 一律是 no-op（见下），设置项保留但不会落盘到系统。
 
 const (
-	autostartName        = "gopaste"
+	autostartName        = "arpeggio"
 	autostartDisplayName = "Arpeggio"
 	autostartSilentArg   = "--silent-start"
 )

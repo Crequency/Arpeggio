@@ -36,7 +36,7 @@ func NormalizeCmdQBehavior(v string) CmdQBehavior {
 
 // OnCmdQHandled 回调类型：当 Cmd+Q 被拦截时通知调用方。
 // reason 取值：
-//   - "confirm-first"          L1 首次按下（仅 GoPaste 自身前台）
+//   - "confirm-first"          L1 首次按下（仅 Arpeggio 自身前台）
 //   - "confirm-first-global"   L0 首次按下（全局，可能前台是其他 App）
 //   - "confirm-second"         L1 二次确认命中（即将 terminate）
 //   - "confirm-second-global"  L0 二次确认命中（即将 terminate）

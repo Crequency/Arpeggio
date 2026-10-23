@@ -22,12 +22,12 @@ extern void goStatusItemOnRestart(void);
 extern void goStatusItemOnQuit(void);
 
 // --------------------------------------------------------------------------
-// GoPasteStatusItemDelegate：NSStatusItem 点击 + NSMenu 事件处理
+// ArpeggioStatusItemDelegate：NSStatusItem 点击 + NSMenu 事件处理
 // --------------------------------------------------------------------------
-@interface GoPasteStatusItemDelegate : NSObject
+@interface ArpeggioStatusItemDelegate : NSObject
 @end
 
-@implementation GoPasteStatusItemDelegate
+@implementation ArpeggioStatusItemDelegate
 
 - (void)onIconClicked:(id)sender {
     goStatusItemOnShow();
@@ -63,21 +63,21 @@ extern void goStatusItemOnQuit(void);
 // 模块级静态变量（全部由 ARC 持有）
 // --------------------------------------------------------------------------
 static NSStatusItem          *gStatusItem  = nil;
-static GoPasteStatusItemDelegate *gDelegate = nil;
+static ArpeggioStatusItemDelegate *gDelegate = nil;
 static BOOL                   gInstalled   = NO;
 
 // --------------------------------------------------------------------------
 // 对外 C 接口（由 statusitem_darwin.go 调用）
 // --------------------------------------------------------------------------
 
-// GoPasteStatusItemInstall 在主线程创建 NSStatusItem + NSMenu。
+// ArpeggioStatusItemInstall 在主线程创建 NSStatusItem + NSMenu。
 // icon_png / icon_len：PNG 数据；传 NULL 则用系统默认文字"P"。
 // 多次调用幂等。
-void GoPasteStatusItemInstall(const unsigned char *icon_png, int icon_len) {
+void ArpeggioStatusItemInstall(const unsigned char *icon_png, int icon_len) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (gInstalled) return;
 
-        gDelegate = [[GoPasteStatusItemDelegate alloc] init];
+        gDelegate = [[ArpeggioStatusItemDelegate alloc] init];
 
         // 1) 创建 NSStatusItem，固定宽度让系统自动排版
         gStatusItem = [[NSStatusBar systemStatusBar]
@@ -104,7 +104,7 @@ void GoPasteStatusItemInstall(const unsigned char *icon_png, int icon_len) {
         // 这是 macOS 菜单栏 app 的标准交互，"显示主面板"放在菜单第一项即可。
 
         // 4) 构造右键菜单
-        NSMenu *menu = [[NSMenu alloc] initWithTitle:@"GoPaste"];
+        NSMenu *menu = [[NSMenu alloc] initWithTitle:@"Arpeggio"];
         [menu setAutoenablesItems:NO];
 
         NSMenuItem *mShow = [[NSMenuItem alloc]
@@ -157,24 +157,24 @@ void GoPasteStatusItemInstall(const unsigned char *icon_png, int icon_len) {
         gStatusItem.menu = menu;
 
         gInstalled = YES;
-        NSLog(@"gopaste: NSStatusItem installed");
+        NSLog(@"arpeggio: NSStatusItem installed");
     });
 }
 
-// GoPasteStatusItemUninstall 从菜单栏移除图标（主线程异步）。
-void GoPasteStatusItemUninstall(void) {
+// ArpeggioStatusItemUninstall 从菜单栏移除图标（主线程异步）。
+void ArpeggioStatusItemUninstall(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gInstalled) return;
         [[NSStatusBar systemStatusBar] removeStatusItem:gStatusItem];
         gStatusItem = nil;
         gDelegate   = nil;
         gInstalled  = NO;
-        NSLog(@"gopaste: NSStatusItem uninstalled");
+        NSLog(@"arpeggio: NSStatusItem uninstalled");
     });
 }
 
-// GoPasteStatusItemSetIcon 动态更新图标（主线程异步）。
-void GoPasteStatusItemSetIcon(const unsigned char *icon_png, int icon_len, BOOL isTemplate) {
+// ArpeggioStatusItemSetIcon 动态更新图标（主线程异步）。
+void ArpeggioStatusItemSetIcon(const unsigned char *icon_png, int icon_len, BOOL isTemplate) {
     dispatch_async(dispatch_get_main_queue(), ^{
         if (!gStatusItem) return;
         if (!icon_png || icon_len <= 0) return;

@@ -95,7 +95,7 @@ type App struct {
 	// 用户在"扩展功能"里来回切换三个按钮（立即退出/二次确认/禁用退出）时，
 	// 每次切到 confirm/disable 都会调一次 applyCmdQGlobalTap：
 	// 若权限未授予，原实现每次都会 OpenInputMonitoringPrefs() 把
-	// 「系统设置」窗口拉到前台，GoPaste 主面板因失去 key window 状态
+	// 「系统设置」窗口拉到前台，Arpeggio 主面板因失去 key window 状态
 	// 而被 onWindowBlur 自动 HideWindow——观感上就是"主界面隐藏了"。
 	// 这里用 sync.Once 保证进程内只引导一次，后续切换静默降级到 L1。
 	cmdQTapPermGuideOnce sync.Once
@@ -135,7 +135,7 @@ func (a *App) startup(ctx context.Context) {
 	a.paths = paths
 	bootProbeApp("startup: paths.Root=" + paths.Root)
 
-	// 0) 初始化文件日志：~/AppData/Roaming/gopaste/gopaste.log（其它平台同理在 paths.Root 下）
+	// 0) 初始化文件日志：~/AppData/Roaming/arpeggio/arpeggio.log（其它平台同理在 paths.Root 下）
 	a.initFileLogger(paths.Root)
 	bootProbeApp("startup: initFileLogger done")
 	a.log.Info("startup", "root", paths.Root, "os", runtime.GOOS, "dev", config.IsDev())
@@ -268,7 +268,7 @@ func (a *App) startup(ctx context.Context) {
 	go a.convertMainWindowToPanelWithRetry()
 
 	// 10) macOS：Cmd+Q 防误触拦截（"扩展功能"）。
-	// - L1/L2（sendEvent: swizzle + local monitor）：仅 GoPaste 自身前台生效，无需权限
+	// - L1/L2（sendEvent: swizzle + local monitor）：仅 Arpeggio 自身前台生效，无需权限
 	// - L0（CGEventTap）：全局拦截（任何 App 前台均生效），需「输入监控」权限
 	// 非 macOS 平台 Install/Set/Tap 均为 no-op，无须再做 GOOS 判断。
 	extensions.InstallCmdQGuard(a.onCmdQIntercepted)
@@ -810,7 +810,7 @@ func (a *App) convertMainWindowToPanelWithRetry() {
 	// [NSApp windows] 可能还没收录主窗口。最多 3 秒轮询。
 	//
 	// 关键作用：
-	//   1) 把 NSWindow 替换成 GoPasteNSPanel（NSPanel 子类）
+	//   1) 把 NSWindow 替换成 ArpeggioNSPanel（NSPanel 子类）
 	//   2) 加 NSWindowStyleMaskNonactivatingPanel：显示面板不抢前台 active app
 	//      → 粘贴流程才能正常工作
 	//   3) 隐藏左上角 traffic lights（close/min/zoom）
@@ -873,7 +873,7 @@ func (a *App) applyTaskbarIcon(hwnd uintptr) {
 	bootProbeApp(fmt.Sprintf("taskbar: applied visible=%v", s.ShowTaskbarIcon))
 }
 
-// initFileLogger 把日志写到 <root>/gopaste.log。
+// initFileLogger 把日志写到 <root>/arpeggio.log。
 // Windows GUI 子系统下 os.Stdout 不可用，因此只写文件；如果文件无法打开，则把
 // 错误信息回写到一个保底文本，方便定位"日志为何空的"问题。
 func (a *App) initFileLogger(root string) {
@@ -1119,7 +1119,7 @@ func (a *App) pasteClipboardToFrontWithWriter(probeTag string, writeFn func() er
 		}
 		time.Sleep(80 * time.Millisecond)
 	} else {
-		// 关键修复"新建蓝框闪一下"：先在 GoPaste 仍可见时，主动把焦点精确恢复
+		// 关键修复"新建蓝框闪一下"：先在 Arpeggio 仍可见时，主动把焦点精确恢复
 		// 到文件列表并激活目标窗口（受控流程，不会触发资源管理器默认按钮高亮）；
 		// 之后再 WindowHide。这样隐藏时系统发现前台已是目标窗口、焦点已在文件
 		// 列表，不再做"无主自动激活"，从根源消除那一帧闪烁。
@@ -1127,7 +1127,7 @@ func (a *App) pasteClipboardToFrontWithWriter(probeTag string, writeFn func() er
 			paste.PreRestore(prev)
 			bootProbeApp("paste(writer): before RestorePreviousWindow")
 			// 焦点恢复失败必须落盘：这条路径是文件粘贴专用，若 SetForegroundWindow
-			// 被系统拒绝，Shift+Insert 会发到隐藏的 GoPaste 或桌面。
+			// 被系统拒绝，Shift+Insert 会发到隐藏的 Arpeggio 或桌面。
 			if err := paste.RestorePreviousWindow(prev); err != nil {
 				bootProbeApp("paste(writer): restore focus err=" + err.Error())
 				a.log.Warn("paste(writer): restore focus failed", "err", err)
@@ -1199,7 +1199,7 @@ func (a *App) pasteClipboardToFront(probeTag string) error {
 		//     - 结果：NSPanel+NonactivatingPanel 上 resignKeyWindow 基本是 no-op
 		//       ——面板仍在屏幕上、仍是 frontmost process、仍是 key window。
 		//     - osascript 的 keystroke 通过 System Events 查 frontmost process
-		//       得到的是 GoPaste 自己，Cmd+V 仍然打回 WebView。
+		//       得到的是 Arpeggio 自己，Cmd+V 仍然打回 WebView。
 		//     - 表现：同 v1，依然闪退。日志止步于 "sent"。
 		//
 		//   v3（当前）—— osascript + orderOut 先行
@@ -1212,7 +1212,7 @@ func (a *App) pasteClipboardToFront(probeTag string) error {
 		//       v1 翻车是因为 CGEventPost 是盲注 HID，谁是 key 谁收。
 		//       v3 用的 osascript/System Events 走 AppleEvent，System Events
 		//       自己的 AXUIElement 逻辑会挑"frontmost process"（面板已 orderOut
-		//       → 不算 frontmost），键事件定向投递到目标 app，不会回落到 GoPaste。
+		//       → 不算 frontmost），键事件定向投递到目标 app，不会回落到 Arpeggio。
 		//
 		//     流程：orderOut → 120ms sleep → osascript Cmd+V。不需要 resign、
 		//     不需要异步再 hide、不需要追踪 prevFocus。
@@ -1346,7 +1346,7 @@ func (a *App) onCmdQIntercepted(reason string) {
 
 // applyCmdQGlobalTap 按当前策略启用/停用 L0 全局 Cmd+Q 拦截（CGEventTap）。
 // - default   → 停用（允许其他 App 正常 Cmd+Q）
-// - confirm/disable → 启用；若未授权输入监控则自动降级到 L1（仅 GoPaste 前台）
+// - confirm/disable → 启用；若未授权输入监控则自动降级到 L1（仅 Arpeggio 前台）
 //
 // 非 macOS 平台此函数为 no-op（底层 API 全部是 no-op）。
 func (a *App) applyCmdQGlobalTap(b extensions.CmdQBehavior) {
@@ -1383,7 +1383,7 @@ func (a *App) applyCmdQGlobalTap(b extensions.CmdQBehavior) {
 		// 首次弹窗在进程生命周期内生效不可靠（用户常需勾选后重启 App），
 		// 引导一次系统设置页 + 前端 toast 提示。
 		// 注意：仅进程内首次需要权限时引导；否则用户在 Settings 面板里
-		// 来回点三个按钮，每次都会把"系统设置"拉到前台，把 GoPaste
+		// 来回点三个按钮，每次都会把"系统设置"拉到前台，把 Arpeggio
 		// 主面板挤到后台 → 触发 onWindowBlur 自动隐藏。
 		a.guideCmdQTapPermissionOnce("unknown")
 		a.log.Warn("cmdq: L0 tap needs input-monitoring permission, fallback to L1")
@@ -1575,24 +1575,12 @@ func (a *App) ExportDiagnostics() (string, error) {
 	}
 
 	// --- 2. 打包日志文件（只读，不报错） ---
-	// 前三个是当前文件名，后三个是改名（GoPaste → Arpeggio）之前的文件名：
-	// 旧日志只存在于旧目录里，一并收集便于排查历史问题。
 	logFiles := []string{
 		"arpeggio.log",
 		"arpeggio.boot.log",
 		"arpeggio.stderr.log",
-		"gopaste.log",
-		"gopaste.boot.log",
-		"gopaste.stderr.log",
 	}
-	// 日志与数据现在同在新数据目录；额外把改名前的目录纳入收集范围。
 	logDirs := []string{logRoot}
-	if ucd, err := os.UserConfigDir(); err == nil {
-		altRoot := filepath.Join(ucd, "gopaste")
-		if altRoot != logRoot {
-			logDirs = append(logDirs, altRoot)
-		}
-	}
 
 	// 用文件名去重：Windows 文件系统大小写不敏感，
 	// 数据目录与日志目录可能指向同一路径，同名文件只写入 zip 一次。
@@ -1775,15 +1763,15 @@ func (a *App) showAccessibilityGuide() {
 		return
 	}
 	a.accessGuideOnce.Do(func() {
-		// 文案重点：用户最常踩的坑是"明明列表里 GoPaste 的开关是开的，
-		// 程序却一直报未授权"。这是因为 GoPaste 当前用的是 **ad-hoc 签名**
+		// 文案重点：用户最常踩的坑是"明明列表里 Arpeggio 的开关是开的，
+		// 程序却一直报未授权"。这是因为 Arpeggio 当前用的是 **ad-hoc 签名**
 		// （`codesign -dvvv` 能看到 `Signature=adhoc` / `TeamIdentifier=not set`），
 		// macOS 的 TCC 数据库按代码签名的 CDHash 记录授权——每次重新 `wails
 		// build` 产生的二进制 CDHash 和上次可能不一样，于是 TCC 里那条旧记录
 		// 的"签名要求"（csreq）就和当前进程对不上，系统内部判定为"未授权"，
 		// 但列表 UI 是按 bundle id 显示的，开关仍然"亮"。
 		//
-		// 唯一稳定的解决办法：让用户**把列表里的 GoPaste 条目删掉再重新授权**，
+		// 唯一稳定的解决办法：让用户**把列表里的 Arpeggio 条目删掉再重新授权**，
 		// 这样 TCC 会按当前 binary 的 CDHash 重建记录。
 		//
 		// 长期方案是上 Apple 开发者证书做正式签名（TeamID 稳定 = TCC 永远对得上），
@@ -1791,14 +1779,14 @@ func (a *App) showAccessibilityGuide() {
 		sel, err := wailsruntime.MessageDialog(a.ctx, wailsruntime.MessageDialogOptions{
 			Type:  wailsruntime.WarningDialog,
 			Title: "需要重新授权辅助功能",
-			Message: "GoPaste 需要「辅助功能」权限才能模拟 Cmd+V 完成自动粘贴。\n\n" +
-				"⚠️ 如果你已经在列表里勾选过 GoPaste，仍然看到此提示，\n" +
-				"这是因为 GoPaste 每次重新构建后签名会变化，系统之前保存的\n" +
+			Message: "Arpeggio 需要「辅助功能」权限才能模拟 Cmd+V 完成自动粘贴。\n\n" +
+				"⚠️ 如果你已经在列表里勾选过 Arpeggio，仍然看到此提示，\n" +
+				"这是因为 Arpeggio 每次重新构建后签名会变化，系统之前保存的\n" +
 				"授权记录和当前版本对不上了。\n\n" +
 				"【解决方法】\n" +
 				"1. 点击下方「打开系统设置」\n" +
-				"2. 在「辅助功能」列表里找到 GoPaste，选中后点 −（减号）删除\n" +
-				"3. 回到 GoPaste 再按一次粘贴，系统会重新弹框请求授权\n" +
+				"2. 在「辅助功能」列表里找到 Arpeggio，选中后点 −（减号）删除\n" +
+				"3. 回到 Arpeggio 再按一次粘贴，系统会重新弹框请求授权\n" +
 				"4. 这次勾选后即可正常使用（直到下次重新构建）",
 			Buttons:       []string{"打开系统设置", "稍后"},
 			DefaultButton: "打开系统设置",
@@ -1963,7 +1951,7 @@ func (a *App) SaveImageToFile(id int64) (string, error) {
 
 	savePath, err := wailsruntime.SaveFileDialog(a.ctx, wailsruntime.SaveDialogOptions{
 		Title:           "保存图片",
-		DefaultFilename: fmt.Sprintf("gopaste_%d.png", id),
+		DefaultFilename: fmt.Sprintf("arpeggio_%d.png", id),
 		Filters: []wailsruntime.FileFilter{
 			{DisplayName: "PNG 图片", Pattern: "*.png"},
 			{DisplayName: "所有文件", Pattern: "*.*"},

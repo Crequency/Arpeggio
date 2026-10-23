@@ -247,7 +247,7 @@ func HideMain(ctx context.Context) {
 //   → 同进程同线程 SetFocus 不是 no-op
 //
 // WebView2 的窗口树（自外向内）：
-//   GoPaste (主 HWND)
+//   Arpeggio (主 HWND)
 //     └─ Chrome_WidgetWin_0 / Chrome_WidgetWin_1 (host)
 //          └─ Chrome_RenderWidgetHostHWND  ← 这个才是真正接收键盘的窗口
 //          └─ Intermediate D3D Window      (D3D 渲染层，不接收键盘)

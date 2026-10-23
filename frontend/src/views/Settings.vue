@@ -82,7 +82,7 @@ const loaded = ref(false)
 
 // 关于页：版本号 + 检查更新
 const appVersion = ref('0.0.0')
-const websiteUrl = ref('https://gopaste.wetools.cc/')
+const websiteUrl = ref('https://github.com/Crequency/Arpeggio')
 const updateChecking = ref(false)
 const updateMsg = ref('')
 const updateHasNew = ref(false)

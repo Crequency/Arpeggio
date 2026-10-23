@@ -9,8 +9,8 @@ import (
 )
 
 // macOS / Linux 沿用 emersion/go-autostart（在非 windows 平台为纯 Go 实现）：
-//   - macOS: ~/Library/LaunchAgents/gopaste.plist
-//   - Linux: ~/.config/autostart/gopaste.desktop
+//   - macOS: ~/Library/LaunchAgents/arpeggio.plist
+//   - Linux: ~/.config/autostart/arpeggio.desktop
 
 func autostartApp() (*autostart.App, error) {
 	exe, err := os.Executable()

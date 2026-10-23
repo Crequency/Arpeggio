@@ -26,7 +26,7 @@ build/windows/installer/wails_tools.nsh
 *.log
 
 # Local data
-.gopaste/
+.arpeggio/
 
 # Temp
 /tmp/

@@ -72,7 +72,7 @@ HMR WebSocket、wails reload 机制、句柄/线程泄漏、I/O、stdin EOF。
 | 单实例锁 | `%TEMP%\arpeggio.lock` | `%TEMP%\arpeggio-dev.lock` |
 | 主热键 | 用户配置（默认 <kbd>Alt</kbd>+<kbd>`</kbd>） | 与生产冲突时自动加 <kbd>Shift</kbd> |
 | 切分类热键 | <kbd>Alt</kbd>+<kbd>1..6</kbd> | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>1..6</kbd> |
-| 开机自启 | 写 `HKCU\...\Run\gopaste` | **不写**（`SetAutoStart` 为 no-op） |
+| 开机自启 | 写 `HKCU\...\Run\arpeggio` | **不写**（`SetAutoStart` 为 no-op） |
 | 窗口标题 / 托盘提示 | `Arpeggio` | `Arpeggio (dev)` |
 | 关于页版本 | `v0.1.1` | `v0.1.1-dev` |
 | 更新检查 | 正常 | 跳过 |
@@ -145,6 +145,41 @@ pwsh -File scripts/dev.ps1 -MemoryLimitMB 2000
 `.dev/`（已在 `.gitignore`）：
 
 - `buildwatch.log` / `buildwatch.err.log` —— Vite 构建输出
+
+## 图标与品牌资源
+
+所有图标都由 `build/` 下的三份 SVG 生成，不再手工改位图：
+
+| SVG | 用途 |
+|---|---|
+| `build/arpeggio-logo.svg` | 完整标志：蓝色圆角方块 + 三枚上行的连桁音符 |
+| `build/arpeggio-mark.svg` | 纯剪影（无底板），用于 macOS 模板图 / 灰色托盘 |
+| `build/arpeggio-mark-small.svg` | 小尺寸简化版（两枚音符），用于 ≤32px 的图标帧 |
+
+改完 SVG 后重新生成全部位图：
+
+```powershell
+python scripts/gen-icons.py          # 需要 Inkscape 1.x（默认 C:\Program Files\Inkscape）
+python scripts/gen-icons.py --check  # 只校验产物是否存在且尺寸正确
+```
+
+产物（全部入库，构建时直接使用）：
+
+| 文件 | 用途 |
+|---|---|
+| `build/appicon.png` (1024) | Wails 应用图标源 |
+| `build/appicon.src.png` (512) | macOS 彩色图标缩放源 |
+| `build/windows/icon.ico` (16–256) | Windows exe 图标 |
+| `frontend/public/appicon.png` (512) | 关于页图标 |
+| `assets/images/icon.png` (512) | README 图标 |
+| `internal/tray/icons/tray.png` (512) / `tray.ico` (16–256) | Windows 托盘 |
+| `internal/tray/icons/tray-color.png` (44) | macOS 菜单栏（彩色） |
+| `internal/tray/icons/tray-gray.png` / `tray-gray.ico` | 灰色托盘风格 |
+| `internal/tray/icons/tray-template.png` (44) | macOS 模板图（黑色剪影，系统自动反色） |
+
+> Emoji 资源同理：`frontend/src/assets/emoji-svg/`（2989 个 SVG）与
+> `frontend/src/assets/emoji-sprite/`（6 张 webp + `build-meta.json`）都是**入库产物**，
+> 构建时直接使用，不依赖任何外部下载。
 
 ## 已知待办
 

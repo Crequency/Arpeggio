@@ -19,7 +19,7 @@ void InstallDockDelegate(void) {
 
         id appDelegate = [NSApp delegate];
         if (appDelegate == nil) {
-            NSLog(@"gopaste: NSApp delegate is nil, cannot install dock handler");
+            NSLog(@"arpeggio: NSApp delegate is nil, cannot install dock handler");
             return;
         }
         Class cls = object_getClass(appDelegate);
@@ -36,7 +36,7 @@ void InstallDockDelegate(void) {
         }
 
         // 2) applicationShouldTerminateAfterLastWindowClosed:
-        //    GoPaste 是托盘常驻应用。WindowHide 会关闭唯一的主窗口，
+        //    Arpeggio 是托盘常驻应用。WindowHide 会关闭唯一的主窗口，
         //    默认行为会导致 NSApp 终止；这里显式返回 NO 阻止之。
         IMP keepAliveIMP = imp_implementationWithBlock(^BOOL(id _self, NSApplication *app) {
             return NO;

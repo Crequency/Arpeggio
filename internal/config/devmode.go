@@ -16,7 +16,7 @@ import (
 // 现在按"运行模式"分流：
 //
 //	        数据目录             单实例锁              全局热键         自启项
-//	生产  %APPDATA%\Arpeggio     %TEMP%\arpeggio.lock   用户配置原值     HKCU Run: gopaste
+//	生产  %APPDATA%\Arpeggio     %TEMP%\arpeggio.lock   用户配置原值     HKCU Run: arpeggio
 //	开发  %APPDATA%\Arpeggio-dev %TEMP%\arpeggio-dev.lock 用户配置 +Shift  不写（跳过）
 //
 // 开发实例首次启动时会从生产实例复制一份 settings.json（见 seedDevData），

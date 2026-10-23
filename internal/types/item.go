@@ -1,4 +1,4 @@
-// Package types 定义 gopaste 共享数据结构。
+// Package types 定义 arpeggio 共享数据结构。
 package types
 
 import "time"
