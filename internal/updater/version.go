@@ -5,4 +5,4 @@ package updater
 // -ldflags "-X github.com/Crequency/Arpeggio/internal/updater.Version=x.y.z" 覆盖此默认值；
 // 这里的字面量只是本地 `wails build` 的兜底，发版时应与 wails.json 的
 // info.productVersion 保持一致。
-var Version = "0.1.1"
+var Version = "0.1.2"

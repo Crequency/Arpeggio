@@ -74,7 +74,7 @@ HMR WebSocket、wails reload 机制、句柄/线程泄漏、I/O、stdin EOF。
 | 切分类热键 | <kbd>Alt</kbd>+<kbd>1..6</kbd> | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>1..6</kbd> |
 | 开机自启 | 写 `HKCU\...\Run\arpeggio` | **不写**（`SetAutoStart` 为 no-op） |
 | 窗口标题 / 托盘提示 | `Arpeggio` | `Arpeggio (dev)` |
-| 关于页版本 | `v0.1.1` | `v0.1.1-dev` |
+| 关于页版本 | `v0.1.2` | `v0.1.2-dev` |
 | 更新检查 | 正常 | 跳过 |
 
 > 热键必须隔离的原因：`RegisterHotKey`（Windows）/ `RegisterEventHotKey`（macOS）/
