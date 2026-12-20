@@ -19,6 +19,7 @@ const PAGE_EMOJI: i32 = 1;
 const PAGE_SETTINGS: i32 = 2;
 
 static WINDOW_VISIBLE: AtomicBool = AtomicBool::new(false);
+static UPDATE_CHECKING: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static TRAY_HANDLE: RefCell<Option<AppTray>> = RefCell::new(None);
@@ -541,6 +542,7 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
                 .unwrap_or(0);
             ui.set_settings_tab(tab);
             ui.set_page(PAGE_SETTINGS);
+            if std::env::var("ARPEGGIO_CHECK_UPDATE").is_ok() { ui.invoke_check_update(); }
         }
         Ok("detail-code") => {
             let list = {
@@ -987,6 +989,36 @@ fn export_diagnostics(ui: &AppWindow, st: &Arc<Mutex<State>>) {
         Ok(path) => show_toast(ui, &crate::i18n::diag_ok(&lang, &path.display().to_string())),
         Err(e) => show_toast(ui, &crate::i18n::diag_err(&lang, &e.to_string())),
     }
+}
+
+fn version_gt(latest: &str, current: &str) -> bool {
+    fn nums(s: &str) -> Vec<u64> {
+        s.trim_start_matches('v').split('.').map(|p| p.split(|c: char| !c.is_ascii_digit()).next().unwrap_or("").parse().unwrap_or(0)).collect()
+    }
+    let a = nums(latest); let b = nums(current);
+    let n = a.len().max(b.len());
+    (0..n).find_map(|i| { let x = a.get(i).copied().unwrap_or(0); let y = b.get(i).copied().unwrap_or(0); if x != y { Some(x > y) } else { None } }).unwrap_or(false)
+}
+
+fn check_latest_release() -> Result<Option<(String, String)>, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    let out = std::process::Command::new("curl.exe")
+        .args(["-sS", "-L", "--max-time", "10", "-w", "\n%{http_code}", "-H", "User-Agent: Arpeggio", "-H", "Accept: application/vnd.github+json", "https://api.github.com/repos/Crequency/Arpeggio/releases/latest"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output().map_err(|e| e.to_string())?;
+    if !out.status.success() { return Err(format!("curl: {}", String::from_utf8_lossy(&out.stderr))); }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut it = text.trim_end().rsplitn(2, '\n');
+    let code = it.next().unwrap_or("").trim();
+    let body = it.next().unwrap_or("");
+    if code == "404" { return Ok(None); }
+    if code != "200" { return Err(format!("HTTP {code}")); }
+    let v: serde_json::Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
+    let tag = v.get("tag_name").and_then(|x| x.as_str()).unwrap_or("");
+    let url = v.get("html_url").and_then(|x| x.as_str()).unwrap_or("");
+    if tag.is_empty() { return Ok(None); }
+    if version_gt(tag.trim_start_matches('v'), env!("CARGO_PKG_VERSION")) { Ok(Some((tag.to_string(), url.to_string()))) } else { Ok(None) }
 }
 
 fn handle_key(ui: &AppWindow, st: &Arc<Mutex<State>>, key: &str) {
@@ -1847,7 +1879,47 @@ pub fn run() -> anyhow::Result<()> {
     {
         let weak = ui.as_weak();
         let st = st.clone();
-        ui.on_key_action(move |k| {
+        {
+        let weak = ui.as_weak(); let st = st.clone();
+        ui.on_check_update(move || {
+            if weak.upgrade().is_none() || UPDATE_CHECKING.swap(true, Ordering::SeqCst) { return; }
+            let lang = { st.lock().unwrap().settings.language.clone() };
+            if let Some(ui) = weak.upgrade() {
+                ui.set_update_checking(true);
+                ui.set_update_status(SharedString::default());
+                ui.set_update_has_new(false);
+            }
+            let weak = weak.clone();
+            std::thread::spawn(move || {
+                let result = check_latest_release();
+                let _ = slint::invoke_from_event_loop(move || {
+                    UPDATE_CHECKING.store(false, Ordering::SeqCst);
+                    if let Some(ui) = weak.upgrade() {
+                        ui.set_update_checking(false);
+                        match result {
+                            Ok(Some((tag, url))) => {
+                                ui.set_update_status(crate::i18n::update_available(&lang, &tag).into());
+                                ui.set_update_url(SharedString::from(url));
+                                ui.set_update_has_new(true);
+                            }
+                            Ok(None) => ui.set_update_status(crate::i18n::update_up_to_date(&lang).into()),
+                            Err(e) => { eprintln!("update check: {e}"); ui.set_update_status(crate::i18n::update_failed(&lang).into()); }
+                        }
+                    }
+                });
+            });
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_open_update(move || {
+            if let Some(ui) = weak.upgrade() {
+                let url = ui.get_update_url().to_string();
+                if !url.is_empty() { let _ = open::that(url); }
+            }
+        });
+    }
+    ui.on_key_action(move |k| {
             if let Some(ui) = weak.upgrade() {
                 handle_key(&ui, &st, k.as_str());
             }

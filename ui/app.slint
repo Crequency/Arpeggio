@@ -288,6 +288,10 @@ export component AppWindow inherits Window {
     in-out property <bool> ctx-pinned: false;
     in-out property <length> main-scroll-y: 0px;
     in-out property <bool> show-back-top: false;
+    in-out property <string> update-status: "";
+    in-out property <bool> update-has-new: false;
+    in-out property <bool> update-checking: false;
+    in-out property <string> update-url: "";
     property <length> ctx-menu-height: root.ctx-multi ? 40px : 220px + (root.ctx-is-image ? 30px : 0px) + (root.ctx-is-file ? 30px : 0px) + (root.ctx-is-link ? 30px : 0px);
     in-out property <bool> confirm-visible: false;
     in-out property <string> confirm-message: "";
@@ -387,6 +391,8 @@ export component AppWindow inherits Window {
     callback window-drag-start();
     callback window-drag-move();
     callback window-drag-end();
+    callback check-update();
+    callback open-update();
 
     public function clear-toast-now() { root.toast = ""; }
     public function focus-search() { search-input.focus(); }
@@ -817,9 +823,17 @@ export component AppWindow inherits Window {
                                     }
                                     Rectangle { height: 1px; background: root.c-border; }
                                     Text { text: @tr("更新设置"); font-size: 14px; font-weight: 600; color: root.c-accent; }
-                                    HorizontalLayout { height: 34px;
-                                        Text { text: @tr("自动检查更新"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
-                                        Text { text: @tr("即将推出"); font-size: 11px; color: root.c-muted; vertical-alignment: center; }
+                                    HorizontalLayout { height: 34px; spacing: 6px;
+                                        Text { text: @tr("自动检查更新"); font-size: 13px; color: root.c-text; vertical-alignment: center; }
+                                        Text { text: root.update-checking ? @tr("正在检查…") : (root.update-status == "" ? @tr("尚未检查") : root.update-status); font-size: 11px; color: root.update-has-new ? root.c-accent : root.c-muted; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                        if root.update-has-new : Rectangle { width: 48px; height: 28px; border-radius: 4px; background: root.c-elev; border-width: 1px; border-color: root.c-border;
+                                            Text { text: @tr("下载"); font-size: 11px; color: root.c-accent; horizontal-alignment: center; vertical-alignment: center; }
+                                            TouchArea { clicked => { root.open-update(); } mouse-cursor: pointer; }
+                                        }
+                                        Rectangle { width: 80px; height: 28px; border-radius: 4px; background: root.c-elev; border-width: 1px; border-color: root.c-border;
+                                            Text { text: @tr("检查更新"); font-size: 11px; color: root.c-text; horizontal-alignment: center; vertical-alignment: center; }
+                                            TouchArea { clicked => { root.check-update(); } mouse-cursor: pointer; }
+                                        }
                                     }
                                 }
 

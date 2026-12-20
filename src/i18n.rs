@@ -121,3 +121,13 @@ pub fn diag_ok(lang: &str, path: &str) -> String {
 pub fn diag_err(lang: &str, err: &str) -> String {
     match lang { "en" => format!("Failed to export diagnostics: {err}"), "zh-TW" => format!("匯出診斷包失敗: {err}"), _ => format!("导出诊断包失败: {err}") }
 }
+
+pub fn update_available(lang: &str, version: &str) -> String {
+    match lang { "en" => format!("Update available: {version}"), "zh-TW" => format!("發現新版本 {version}"), _ => format!("发现新版本 {version}") }
+}
+pub fn update_up_to_date(lang: &str) -> String {
+    match lang { "en" => "You are up to date".to_string(), "zh-TW" => "已是最佳版本".to_string(), _ => "已是最新版本".to_string() }
+}
+pub fn update_failed(lang: &str) -> String {
+    match lang { "en" => "Update check failed".to_string(), "zh-TW" => "檢查更新失敗".to_string(), _ => "检查更新失败".to_string() }
+}
