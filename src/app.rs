@@ -25,6 +25,14 @@ thread_local! {
     static TRAY_HANDLE: RefCell<Option<AppTray>> = RefCell::new(None);
 }
 
+fn set_tray_gray(gray: bool) {
+    TRAY_HANDLE.with(|cell| {
+        if let Some(tray) = cell.borrow().as_ref() {
+            tray.set_gray(gray);
+        }
+    });
+}
+
 fn sync_tray_visible(show: bool) {
     TRAY_HANDLE.with(|cell| {
         if let Some(tray) = cell.borrow().as_ref() {
@@ -522,6 +530,8 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let _ = ui.window().show();
     let hwnd = platform::our_window();
     WINDOW_VISIBLE.store(true, Ordering::SeqCst);
+    let show_taskbar = { st.lock().unwrap().settings.show_taskbar_icon };
+    platform::set_taskbar_visible(hwnd, show_taskbar);
     match window_pos.as_str() {
         "follow" => platform::position_at_cursor(hwnd),
         "remember" => {
@@ -1339,6 +1349,8 @@ fn save_settings_from_ui(ui: &AppWindow, st: &Arc<Mutex<State>>) {
         let _ = slint::select_bundled_translation(lang_code(new_lang));
     }
     sync_tray_visible(f_tray);
+    set_tray_gray(f_tray_style == 1);
+    platform::set_taskbar_visible(platform::our_window(), f_taskbar);
     if old.2 != f_auto {
         apply_auto_start(f_auto);
     }
@@ -2152,6 +2164,7 @@ pub fn run() -> anyhow::Result<()> {
     tray.on_quit_requested(move || {
         let _ = slint::quit_event_loop();
     });
+    tray.set_gray(settings.tray_icon_style == "gray");
     TRAY_HANDLE.with(|cell| {
         *cell.borrow_mut() = Some(tray);
     });

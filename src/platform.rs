@@ -258,3 +258,23 @@ pub fn position_at_cursor(hwnd: isize) {
         move_window(hwnd, x, y);
     }
 }
+
+pub fn set_taskbar_visible(hwnd: isize, show: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, SWP_FRAMECHANGED, WS_EX_APPWINDOW,
+        WS_EX_TOOLWINDOW,
+    };
+    if hwnd == 0 { return; }
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd as HWND, GWL_EXSTYLE);
+        let new = if show {
+            (ex & !(WS_EX_TOOLWINDOW as isize)) | (WS_EX_APPWINDOW as isize)
+        } else {
+            (ex & !(WS_EX_APPWINDOW as isize)) | (WS_EX_TOOLWINDOW as isize)
+        };
+        if new != ex {
+            SetWindowLongPtrW(hwnd as HWND, GWL_EXSTYLE, new);
+            SetWindowPos(hwnd as HWND, std::ptr::null_mut(), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | SWP_FRAMECHANGED);
+        }
+    }
+}

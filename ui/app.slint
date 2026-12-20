@@ -38,7 +38,8 @@ export struct ItemView {
 }
 
 export component AppTray inherits SystemTrayIcon {
-    icon: @image-url("assets/appicon.png");
+    in-out property <bool> gray: false;
+    icon: root.gray ? @image-url("assets/appicon-gray.png") : @image-url("assets/appicon.png");
     tooltip: @tr("Arpeggio · 剪切板管理");
     clicked => { root.show-requested(); }
     callback show-requested();
