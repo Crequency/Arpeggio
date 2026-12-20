@@ -1,0 +1,1096 @@
+// Arpeggio — Rust + Slint rewrite
+// 视觉规格沿用 frontend/DESIGN.md 的 Fluent 2 tokens（色值来自 frontend/src/style.css）。
+import { ListView, ScrollView } from "std-widgets.slint";
+
+export global Palette {
+    in-out property <bool> dark: true;
+    in-out property <color> bg: dark ? #202020 : #f3f3f3;
+    in-out property <color> elev: dark ? #2c2c2c : #ffffff;
+    in-out property <color> hover: dark ? #383838 : #f0f0f0;
+    in-out property <color> active: dark ? #404040 : #e5e5e5;
+    in-out property <color> border: dark ? #3d3d3d : #e0e0e0;
+    in-out property <color> text: dark ? #ffffff : #1a1a1a;
+    in-out property <color> text2: dark ? #c8c8c8 : #5c5c5c;
+    in-out property <color> accent: dark ? #60cdff : #0067c0;
+    in-out property <color> accent-fg: dark ? #202020 : #ffffff;
+    in-out property <color> danger: dark ? #ff99a4 : #c42b1c;
+    in-out property <color> warning: dark ? #fce100 : #9d5d00;
+    in-out property <color> muted: dark ? #9a9a9a : #8a8a8a;
+}
+
+export struct ItemView {
+    id: int,
+    kind: string,
+    meta: string,
+    preview: string,
+    multi-selected: bool,
+    favorite: bool,
+    pinned: bool,
+    is-image: bool,
+    is-file: bool,
+    is-link: bool,
+    has-note: bool,
+    thumb: image,
+    row-height: length,
+    group-kind: string,
+    meta-short: string,
+}
+
+export component AppTray inherits SystemTrayIcon {
+    icon: @image-url("../build/appicon.png");
+    tooltip: @tr("Arpeggio · 剪切板管理");
+    clicked => { root.show-requested(); }
+    callback show-requested();
+    callback settings-requested();
+    callback quit-requested();
+    Menu {
+        MenuItem { title: @tr("显示主面板"); activated => { root.show-requested(); } }
+        MenuItem { title: @tr("打开设置"); activated => { root.settings-requested(); } }
+        MenuSeparator { }
+        MenuItem { title: @tr("退出"); activated => { root.quit-requested(); } }
+    }
+}
+
+component ToggleSwitch inherits Rectangle {
+    in-out property <bool> checked: false;
+    width: 44px; height: 22px; border-radius: 11px;
+    background: root.checked ? Palette.accent : (Palette.dark ? #555555 : #c8c8c8);
+    callback toggled();
+    Rectangle {
+        width: 16px; height: 16px; border-radius: 8px; y: 3px;
+        x: root.checked ? parent.width - 19px : 3px;
+        background: root.checked ? Palette.accent-fg : #ffffff;
+    }
+    TouchArea { clicked => { root.checked = !root.checked; root.toggled(); } mouse-cursor: pointer; }
+}
+
+component SegOpt inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: false;
+    width: seg-label.preferred-width + 22px; height: 28px; border-radius: 4px;
+    background: root.active ? Palette.accent : (ta.has_hover ? Palette.hover : transparent);
+    border-width: 1px; border-color: root.active ? Palette.accent : Palette.border;
+    callback clicked();
+    seg-label := Text { text: root.label; x: 11px; y: 0; height: 100%; vertical-alignment: center; font-size: 12px; color: root.active ? Palette.accent-fg : Palette.text; }
+    ta := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+}
+
+component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <int> idx;
+    in property <bool> active: false;
+    width: 126px; height: 36px; border-radius: 4px;
+    background: root.active ? Palette.accent : (ta.has_hover ? Palette.hover : transparent);
+    callback clicked();
+    Image { x: 12px; y: 10px; width: 16px; height: 16px; source: root.icon; colorize: root.active ? Palette.accent-fg : Palette.text2; }
+    Text { text: root.label; x: 36px; width: parent.width - 40px; y: 0; height: 100%; vertical-alignment: center; font-size: 13px; color: root.active ? Palette.accent-fg : Palette.text; }
+    ta := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+}
+
+component CtxItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> danger: false;
+    in property <image> icon;
+    width: 100%; height: 30px;
+    background: ta.has-hover ? Palette.hover : transparent;
+    callback clicked();
+    Image { x: 10px; y: 9px; width: 13px; height: 13px; source: root.icon; colorize: root.danger ? Palette.danger : Palette.text2; }
+    Text { text: root.label; x: 30px; y: 0; height: 100%; vertical-alignment: center; font-size: 12px; color: root.danger ? Palette.danger : Palette.text; }
+    ta := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+}
+
+component CtxSep inherits Rectangle {
+    width: 100%; height: 1px; background: Palette.border;
+}
+
+component EmojiCell inherits Rectangle {
+    in property <string> ch;
+    width: 52px; height: 46px; border-radius: 4px;
+    background: ta.has-hover ? Palette.hover : transparent;
+    callback picked(string, bool);
+    Text { text: root.ch; font-size: 26px; x: 0; y: 0; width: parent.width; height: parent.height; horizontal-alignment: center; vertical-alignment: center; }
+    ta := TouchArea {
+        clicked => { root.picked(root.ch, false); }
+        double-clicked => { root.picked(root.ch, true); }
+        mouse-cursor: pointer;
+    }
+}
+
+component ActionButton inherits Rectangle {
+    in property <image> icon;
+    in property <color> tint: Palette.text2;
+    in property <color> hover-bg: Palette.border;
+    width: 25px; height: 25px; border-radius: 4px;
+    background: ta.has-hover ? hover-bg : transparent;
+    callback clicked();
+    Image {
+        width: 14px; height: 14px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: root.icon;
+        colorize: root.tint;
+    }
+    ta := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+}
+
+component GroupImageCard inherits Rectangle {
+    in property <ItemView> item;
+    in property <bool> selected: false;
+    in property <bool> multi: false;
+    property <bool> ctrlheld: false;
+    width: 108px; height: 138px; border-radius: 8px; border-width: 1px; clip: true;
+    border-color: (root.selected || root.multi) ? Palette.accent : (ta.has-hover ? Palette.accent : Palette.border);
+    background: (root.selected || root.multi) ? Palette.active : Palette.elev;
+    callback clicked();
+    callback double-clicked();
+    callback ctrl-clicked();
+    callback context-menu(length, length);
+    callback save(); callback copy(); callback delete();
+    ta := TouchArea {
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down) {
+                root.ctrlheld = ev.modifiers.control;
+                if (ev.button == PointerEventButton.right) {
+                    root.context-menu(root.absolute-position.x + ta.mouse-x, root.absolute-position.y + ta.mouse-y);
+                }
+            }
+        }
+        clicked => { if (root.ctrlheld) { root.ctrl-clicked(); } else { root.clicked(); } }
+        double-clicked => { root.double-clicked(); }
+        mouse-cursor: pointer;
+    }
+    Rectangle { y: 0; width: 100%; height: 108px; background: Palette.bg; clip: true;
+        Image { width: 100%; height: 100%; source: root.item.thumb; }
+    }
+    Text { y: 111px; x: 6px; width: parent.width - 12px; text: root.item.meta-short; font-size: 10px; color: Palette.muted; overflow: elide; }
+    if root.selected || root.multi || ta.has-hover : HorizontalLayout {
+        x: 27px; y: 4px; width: 77px; height: 25px; spacing: 1px;
+        ActionButton { icon: @image-url("icons/download.svg"); clicked => { root.save(); } }
+        ActionButton { icon: @image-url("icons/copy.svg"); clicked => { root.copy(); } }
+        ActionButton { icon: @image-url("icons/trash-2.svg"); clicked => { root.delete(); } }
+    }
+}
+
+component GroupTextRow inherits Rectangle {
+    in property <ItemView> item;
+    in property <bool> selected: false;
+    in property <bool> multi: false;
+    property <bool> ctrlheld: false;
+    width: 100%; height: 52px;
+    background: (root.selected || root.multi) ? Palette.active : (ta.has-hover ? Palette.hover : transparent);
+    callback clicked();
+    callback double-clicked();
+    callback ctrl-clicked();
+    callback context-menu(length, length);
+    callback favorite(); callback copy(); callback delete();
+    if root.selected || root.multi : Rectangle { x: 0; y: 0; width: 3px; height: 100%; background: Palette.accent; }
+    if root.item.pinned && !root.selected && !root.multi : Rectangle { x: 0; y: 0; width: 2px; height: 100%; background: Palette.accent; }
+    ta := TouchArea {
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down) {
+                root.ctrlheld = ev.modifiers.control;
+                if (ev.button == PointerEventButton.right) {
+                    root.context-menu(root.absolute-position.x + ta.mouse-x, root.absolute-position.y + ta.mouse-y);
+                }
+            }
+        }
+        clicked => { if (root.ctrlheld) { root.ctrl-clicked(); } else { root.clicked(); } }
+        double-clicked => { root.double-clicked(); }
+        mouse-cursor: pointer;
+    }
+    Text { x: 12px; y: 6px; width: parent.width - 100px; text: root.item.has-note ? "✎ " + root.item.preview : root.item.preview; font-size: 13px; color: Palette.text; overflow: elide; }
+    Text { x: 12px; y: 28px; text: root.item.meta; font-size: 10px; color: Palette.muted; overflow: elide; }
+    if root.selected || root.multi || ta.has-hover : HorizontalLayout {
+        x: parent.width - 86px; y: 13px; spacing: 0px;
+        ActionButton { icon: @image-url("icons/copy.svg"); clicked => { root.copy(); } }
+        ActionButton { icon: @image-url("icons/star.svg"); tint: root.item.favorite ? Palette.warning : Palette.text2; clicked => { root.favorite(); } }
+        ActionButton { icon: @image-url("icons/trash-2.svg"); clicked => { root.delete(); } }
+    }
+    Rectangle { y: parent.height - 1px; height: 1px; width: 100%; background: Palette.border; }
+}
+
+component FilterTab inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <int> idx;
+    in property <bool> active: false;
+    height: 28px;
+    width: label-text.preferred-width + 42px;
+    border-radius: 4px;
+    background: root.active ? Palette.accent : (ta.has-hover ? Palette.hover : transparent);
+    border-width: 1px;
+    border-color: root.active ? Palette.accent : transparent;
+    Image {
+        x: 8px; y: (parent.height - 13px) / 2;
+        width: 13px; height: 13px;
+        source: root.icon;
+        colorize: root.active ? Palette.accent-fg : Palette.text2;
+    }
+    label-text := Text {
+        x: 25px; y: 0; height: 100%;
+        text: root.label; font-size: 12px; vertical-alignment: center;
+        color: root.active ? Palette.accent-fg : Palette.text2;
+    }
+    ta := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+    callback clicked();
+}
+
+export struct EmojiRow {
+    c0: string,
+    c1: string,
+    c2: string,
+    c3: string,
+    c4: string,
+    c5: string,
+    c6: string,
+    c7: string,
+    c8: string,
+    c9: string,
+    c10: string,
+    c11: string,
+}
+
+export component AppWindow inherits Window {
+    title: "Arpeggio";
+    width: 694px;
+    height: 694px;
+    no-frame: true;
+    background: root.dark ? #202020 : #f3f3f3;
+    default-font-family: "Segoe UI Variable Text";
+    default-font-size: 13px;
+
+    // ---------- model / state ----------
+    in-out property <bool> dark: true;
+    in-out property <int> page: 0;            // 0=main 1=emoji 2=settings
+    in-out property <int> filter: 0;          // 0=全部 1=收藏 2=文本 3=图片 4=文件 5=链接 6=代码
+    in-out property <string> search-text: "";
+    in-out property <bool> search-focused: false;
+    in-out property <[ItemView]> items: [];
+    in-out property <[EmojiRow]> emoji-rows: [];
+    in-out property <[string]> emoji-cats: [];
+    in-out property <int> emoji-cat: 0;
+    in-out property <int> total: 0;
+    in-out property <int> selected-id: -1;
+    in-out property <int> selected-count: 0;
+    in-out property <bool> pointer-ctrl: false;
+    in-out property <bool> ctx-visible: false;
+    in-out property <int> ctx-id: -1;
+    in-out property <length> ctx-x: 0px;
+    in-out property <length> ctx-y: 0px;
+    in-out property <bool> ctx-favorite: false;
+    in-out property <bool> ctx-is-image: false;
+    in-out property <bool> ctx-is-file: false;
+    in-out property <bool> ctx-is-link: false;
+    in-out property <bool> ctx-multi: false;
+    property <length> ctx-menu-height: root.ctx-multi ? 40px : 190px + (root.ctx-is-image ? 30px : 0px) + (root.ctx-is-file ? 30px : 0px) + (root.ctx-is-link ? 30px : 0px);
+    in-out property <bool> confirm-visible: false;
+    in-out property <string> confirm-message: "";
+    in-out property <bool> note-visible: false;
+    in-out property <int> note-id: -1;
+    in-out property <string> note-text: "";
+    in-out property <string> toast: "";
+    in-out property <bool> topmost: false;
+    in-out property <bool> emoji-enabled: true;
+    in-out property <bool> loading: false;
+    in-out property <string> empty-text: @tr("暂无历史记录");
+    in-out property <string> status-hint: @tr("Tab/←→ 切换 · ↑↓ 选择 · 空格 预览 · Enter 粘贴 · Esc 关闭");
+
+    // settings page mirrored settings
+    in-out property <bool> setting-dark: true;
+    in-out property <int> setting-max-items: 1000;
+    in-out property <int> setting-max-days: 30;
+    in-out property <bool> setting-emoji-enabled: true;
+    in-out property <bool> setting-extended-emoji: false;
+    in-out property <bool> setting-tab-hotkeys: true;
+    in-out property <bool> setting-auto-start: false;
+    in-out property <string> setting-hotkey: "Alt+`";
+    in-out property <string> setting-data-dir: "";
+    in-out property <int> settings-tab: 0;
+    in-out property <bool> recording-hotkey: false;
+    in-out property <bool> f-auto-start: false;
+    in-out property <bool> f-silent-start: false;
+    in-out property <bool> f-show-tray: true;
+    in-out property <bool> f-show-taskbar: false;
+    in-out property <int> f-language: 0;
+    in-out property <int> f-tray-style: 0;
+    in-out property <int> f-paste-trigger: 1;
+    in-out property <int> f-window-pos: 2;
+    in-out property <bool> f-scroll-top: true;
+    in-out property <bool> f-reset-filter: true;
+    in-out property <bool> f-clear-search: true;
+
+    // detail overlay
+    in-out property <bool> detail-visible: false;
+    in-out property <string> detail-meta: "";
+    in-out property <string> detail-content: "";
+
+    // ---------- colors (Fluent 2 tokens) ----------
+    property <color> c-bg: root.dark ? #202020 : #f3f3f3;
+    property <color> c-elev: root.dark ? #2c2c2c : #ffffff;
+    property <color> c-hover: root.dark ? #383838 : #f0f0f0;
+    property <color> c-active: root.dark ? #404040 : #e5e5e5;
+    property <color> c-border: root.dark ? #3d3d3d : #e0e0e0;
+    property <color> c-border-light: root.dark ? #2e2e2e : #ededed;
+    property <color> c-text: root.dark ? #ffffff : #1a1a1a;
+    property <color> c-text2: root.dark ? #c8c8c8 : #5c5c5c;
+    property <color> c-muted: root.dark ? #9a9a9a : #8a8a8a;
+    property <color> c-accent: root.dark ? #60cdff : #0067c0;
+    property <color> c-accent-fg: root.dark ? #202020 : #ffffff;
+    property <color> c-sidebar: root.dark ? #1c1c1c : #fafafa;
+    property <color> c-statusbar: root.dark ? #1c1c1c : #fafafa;
+    property <color> c-danger: root.dark ? #ff99a4 : #c42b1c;
+    property <color> c-warning: root.dark ? #fce100 : #9d5d00;
+
+    // ---------- callbacks ----------
+    callback search-edited(string);
+    callback clear-search();
+    callback filter-clicked(int);
+    callback emoji-clicked();
+    callback emoji-picked(string, bool);
+    callback emoji-cat-clicked(int);
+    callback list-near-end();
+    callback hotkey-key(bool, bool, bool, bool, string);
+    callback item-clicked(int);
+    callback item-double-clicked(int);
+    callback item-ctrl-clicked(int);
+    callback item-context-menu(int, length, length);
+    callback ctx-action(string);
+    callback confirm-ok();
+    callback confirm-cancel();
+    callback note-save();
+    callback note-cancel();
+    callback copy-item(int);
+    callback favorite-item(int);
+    callback delete-item(int);
+    callback save-image(int);
+    callback open-link(int);
+    callback reveal-file(int);
+    callback toggle-topmost();
+    callback open-settings();
+    callback close-settings();
+    callback key-action(string);
+    callback toggle-theme();
+    callback settings-save();
+    callback clear-history();
+    callback clear-toast();
+
+    public function clear-toast-now() { root.toast = ""; }
+    public function focus-search() { search-input.focus(); }
+
+    // ---------- root content ----------
+    Rectangle {
+        width: 100%; height: 100%;
+        background: root.c-bg;
+
+        // ============ MAIN + EMOJI VIEWS ============
+        Rectangle {
+            visible: root.page != 2;
+            width: 100%; height: 100%;
+            background: root.c-bg;
+
+            VerticalLayout {
+                spacing: 0px;
+
+                // top bar
+                Rectangle {
+                    height: 54px;
+                    background: root.c-bg;
+                    Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: root.c-border; }
+                    HorizontalLayout {
+                        padding-left: 12px; padding-right: 12px; padding-top: 10px; padding-bottom: 10px;
+                        spacing: 8px;
+                        search-box := Rectangle {
+                            horizontal-stretch: 1;
+                            height: 34px;
+                            border-radius: 4px;
+                            background: root.c-elev;
+                            border-width: 1px;
+                            border-color: search-input.has-focus ? root.c-accent : transparent;
+                            clip: true;
+                            HorizontalLayout {
+                                padding-left: 10px; padding-right: 10px; spacing: 6px;
+                                Image { width: 16px; height: 16px; source: @image-url("icons/search.svg"); colorize: root.c-muted; y: (parent.height - 16px) / 2; }
+                                if root.search-text == "" : Text {
+                                    text: root.page == 1 ? @tr("搜索表情符号...") : @tr("搜索...");
+                                    color: root.c-muted; font-size: 14px;
+                                    vertical-alignment: center;
+                                }
+                                search-input := TextInput {
+                                    horizontal-stretch: 1;
+                                    text <=> root.search-text;
+                                    single-line: true;
+                                    font-size: 14px;
+                                    color: root.c-text;
+                                    vertical-alignment: center;
+                                    edited => { root.search-edited(root.search-text); }
+                                    accepted() => { root.key-action("enter"); }
+                                    key-pressed(event) => {
+                                        if (event.text == Key.Escape) { root.key-action("escape"); return accept; }
+                                        if (event.text == Key.Tab) { root.key-action(event.modifiers.shift ? "shift-tab" : "tab"); return accept; }
+                                        if (event.text == Key.UpArrow) { root.key-action("up"); return accept; }
+                                        if (event.text == Key.DownArrow) { root.key-action("down"); return accept; }
+                                        if (event.text == Key.LeftArrow && root.search-text == "") { root.key-action("left"); return accept; }
+                                        if (event.text == Key.RightArrow && root.search-text == "") { root.key-action("right"); return accept; }
+                                        if (event.text == Key.Delete || event.text == Key.Backspace) {
+                                            if (root.search-text == "") { root.key-action("delete"); return accept; }
+                                        }
+                                        if (event.text == " ") { if (root.search-text == "") { root.key-action("space"); return accept; } }
+                                        return reject;
+                                    }
+                                }
+                                if root.search-text != "" : Rectangle {
+                                    width: 18px; height: 18px; border-radius: 9px; background: root.c-muted;
+                                    Image { width: 11px; height: 11px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; source: @image-url("icons/x.svg"); colorize: root.c-elev; }
+                                    TouchArea { clicked => { root.clear-search(); } mouse-cursor: pointer; }
+                                }
+                            }
+                        }
+                        Rectangle {
+                            width: 34px; height: 34px; border-radius: 4px;
+                            background: root.topmost ? root.c-accent : (pin-ta.has-hover ? root.c-elev : transparent);
+                            border-width: 1px; border-color: root.c-border;
+                            Image { width: 16px; height: 16px; x: (parent.width - 16px) / 2; y: (parent.height - 16px) / 2; source: @image-url("icons/pin.svg"); colorize: root.topmost ? root.c-accent-fg : root.c-text; }
+                            pin-ta := TouchArea { clicked => { root.toggle-topmost(); } mouse-cursor: pointer; }
+                        }
+                        Rectangle {
+                            width: 34px; height: 34px; border-radius: 4px;
+                            background: gear-ta.has-hover ? root.c-elev : transparent;
+                            border-width: 1px; border-color: root.c-border;
+                            Image { width: 16px; height: 16px; x: (parent.width - 16px) / 2; y: (parent.height - 16px) / 2; source: @image-url("icons/settings.svg"); colorize: root.c-text; }
+                            gear-ta := TouchArea { clicked => { root.open-settings(); } mouse-cursor: pointer; }
+                        }
+                    }
+                }
+
+                // filter tabs
+                Rectangle {
+                    height: 42px;
+                    background: root.c-bg;
+                    Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: root.c-border; }
+                    HorizontalLayout {
+                        padding-left: 10px; padding-right: 10px; padding-top: 7px; padding-bottom: 7px;
+                        spacing: 4px;
+                        FilterTab { idx: 0; label: @tr("全部"); icon: @image-url("icons/list.svg"); active: root.page == 0 && root.filter == 0; clicked => { root.filter-clicked(0); } }
+                        FilterTab { idx: 1; label: @tr("收藏"); icon: @image-url("icons/star.svg"); active: root.page == 0 && root.filter == 1; clicked => { root.filter-clicked(1); } }
+                        FilterTab { idx: 2; label: @tr("文本"); icon: @image-url("icons/file-text.svg"); active: root.page == 0 && root.filter == 2; clicked => { root.filter-clicked(2); } }
+                        FilterTab { idx: 3; label: @tr("图片"); icon: @image-url("icons/image.svg"); active: root.page == 0 && root.filter == 3; clicked => { root.filter-clicked(3); } }
+                        FilterTab { idx: 4; label: @tr("文件"); icon: @image-url("icons/file.svg"); active: root.page == 0 && root.filter == 4; clicked => { root.filter-clicked(4); } }
+                        FilterTab { idx: 5; label: @tr("链接"); icon: @image-url("icons/link.svg"); active: root.page == 0 && root.filter == 5; clicked => { root.filter-clicked(5); } }
+                        FilterTab { idx: 6; label: @tr("代码"); icon: @image-url("icons/code.svg"); active: root.page == 0 && root.filter == 6; clicked => { root.filter-clicked(6); } }
+                        Rectangle { horizontal-stretch: 1; }
+                        if root.emoji-enabled : Rectangle {
+                            width: emoji-label.preferred-width + 42px; height: 28px; border-radius: 4px;
+                            background: root.page == 1 ? root.c-accent : (emoji-ta.has-hover ? root.c-hover : transparent);
+                            Image { x: 8px; y: (parent.height - 13px) / 2; width: 13px; height: 13px; source: @image-url("icons/smile.svg"); colorize: root.page == 1 ? root.c-accent-fg : root.c-text2; }
+                            emoji-label := Text { x: 25px; y: 0; height: 100%; text: "Emoji"; font-size: 12px; vertical-alignment: center; color: root.page == 1 ? root.c-accent-fg : root.c-text2; }
+                            emoji-ta := TouchArea { clicked => { root.emoji-clicked(); } mouse-cursor: pointer; }
+                        }
+                    }
+                }
+
+                // content area
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: root.c-bg;
+                    clip: true;
+
+                    if root.page == 0 : Rectangle {
+                        width: 100%; height: 100%;
+                        if root.loading : Text { text: @tr("加载中..."); horizontal-alignment: center; y: 80px; color: root.c-muted; }
+                        if !root.loading && root.items.length == 0 : Rectangle {
+                            VerticalLayout {
+                                alignment: center; spacing: 8px;
+                                Text { text: "📋"; font-size: 44px; horizontal-alignment: center; color: root.c-muted; }
+                                Text { text: root.empty-text; font-size: 14px; horizontal-alignment: center; color: root.c-muted; }
+                                Text { text: @tr("复制一些内容试试吧"); font-size: 12px; horizontal-alignment: center; color: root.c-muted; }
+                            }
+                        }
+                        if !root.loading && root.items.length > 0 : ScrollView {
+                            width: 100%; height: 100%;
+                            changed content-y => {
+                                if root.page == 0 && self.content-height > self.height
+                                    && (self.content-height + self.content-y - self.height) < self.content-height / 4 {
+                                    root.list-near-end();
+                                }
+                            }
+                            FlexboxLayout {
+                                width: root.width; alignment: start;
+                                padding-left: 8px; padding-right: 8px; padding-top: 8px; padding-bottom: 8px;
+                                spacing-horizontal: 8px; spacing-vertical: 4px;
+                                for item in root.items : Rectangle {
+                                    width: item.group-kind == "image" ? 108px : root.width - 16px;
+                                    height: item.group-kind == "image" ? 138px : (item.group-kind == "text" ? 52px : item.row-height);
+                                    background: transparent;
+                                    if item.group-kind == "single" : Rectangle {
+                                        width: 100%; height: 100%;
+                                        background: item.id == root.selected-id ? root.c-active : (item.multi-selected ? root.c-hover : (row-ta.has-hover ? root.c-hover : transparent));
+                                        if item.id == root.selected-id : Rectangle { x: 0; y: 0; width: 3px; height: 100%; background: root.c-accent; }
+                                        if item.id != root.selected-id && item.pinned : Rectangle { x: 0; y: 0; width: 2px; height: 100%; background: root.c-accent; }
+                                        if item.multi-selected && item.id != root.selected-id : Rectangle { x: 0; y: 0; width: 3px; height: 100%; background: root.c-accent; }
+                                        row-ta := TouchArea {
+                                            pointer-event(ev) => {
+                                                if (ev.kind == PointerEventKind.down) {
+                                                    root.pointer-ctrl = ev.modifiers.control;
+                                                    if (ev.button == PointerEventButton.right) {
+                                                        root.item-context-menu(item.id, row-ta.absolute-position.x + row-ta.mouse-x, row-ta.absolute-position.y + row-ta.mouse-y);
+                                                    }
+                                                }
+                                            }
+                                            clicked => { if (root.pointer-ctrl) { root.item-ctrl-clicked(item.id); } else { root.item-clicked(item.id); } }
+                                            double-clicked => { root.item-double-clicked(item.id); }
+                                            mouse-cursor: pointer;
+                                        }
+                                        VerticalLayout {
+                                            padding-left: 16px; padding-right: 12px; padding-top: 8px; padding-bottom: 8px;
+                                            spacing: 4px; height: 100%;
+                                            HorizontalLayout {
+                                                height: 24px; spacing: 4px;
+                                                Text { text: item.meta; font-size: 11px; color: root.c-muted; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                                HorizontalLayout {
+                                                    spacing: 0px;
+                                                    visible: item.id == root.selected-id || item.multi-selected || row-ta.has-hover;
+                                                    if item.is-link : ActionButton { icon: @image-url("icons/external-link.svg"); clicked => { root.open-link(item.id); } }
+                                                    if item.is-file : ActionButton { icon: @image-url("icons/folder-open.svg"); clicked => { root.reveal-file(item.id); } }
+                                                    if item.is-image : ActionButton { icon: @image-url("icons/download.svg"); clicked => { root.save-image(item.id); } }
+                                                    ActionButton { icon: @image-url("icons/copy.svg"); clicked => { root.copy-item(item.id); } }
+                                                    ActionButton { icon: @image-url("icons/star.svg"); tint: item.favorite ? root.c-warning : root.c-text2; clicked => { root.favorite-item(item.id); } }
+                                                    ActionButton { icon: @image-url("icons/trash-2.svg"); clicked => { root.delete-item(item.id); } }
+                                                }
+                                            }
+                                            if item.is-image : Rectangle {
+                                                height: 90px; horizontal-stretch: 1;
+                                                Rectangle { x: 0; y: 0; width: 140px; height: 90px; border-radius: 4px; background: root.c-elev;
+                                                    Image { width: 100%; height: 100%; source: item.thumb; }
+                                                }
+                                            }
+                                            if !item.is-image && item.has-note : HorizontalLayout {
+                                                spacing: 6px;
+                                                Text { text: "✎"; font-size: 13px; color: root.c-accent; }
+                                                Text { text: item.preview; font-size: 13px; font-weight: 600; color: root.c-text; wrap: word-wrap; max-lines: 3; overflow: elide; }
+                                            }
+                                            if !item.is-image && !item.has-note : Text {
+                                                text: item.preview; font-size: 13px; color: root.c-text; wrap: word-wrap; max-lines: 3; overflow: elide; horizontal-stretch: 1;
+                                            }
+                                        }
+                                        Rectangle { y: parent.height - 1px; height: 1px; width: 100%; background: root.c-border-light; }
+                                    }
+                                    if item.group-kind == "image" : GroupImageCard {
+                                        item: item;
+                                        selected: item.id == root.selected-id;
+                                        multi: item.multi-selected;
+                                        clicked => { root.item-clicked(item.id); }
+                                        double-clicked => { root.item-double-clicked(item.id); }
+                                        ctrl-clicked => { root.item-ctrl-clicked(item.id); }
+                                        context-menu(x, y) => { root.item-context-menu(item.id, x, y); }
+                                        save => { root.save-image(item.id); }
+                                        copy => { root.copy-item(item.id); }
+                                        delete => { root.delete-item(item.id); }
+                                    }
+                                    if item.group-kind == "text" : GroupTextRow {
+                                        item: item;
+                                        selected: item.id == root.selected-id;
+                                        multi: item.multi-selected;
+                                        clicked => { root.item-clicked(item.id); }
+                                        double-clicked => { root.item-double-clicked(item.id); }
+                                        ctrl-clicked => { root.item-ctrl-clicked(item.id); }
+                                        context-menu(x, y) => { root.item-context-menu(item.id, x, y); }
+                                        favorite => { root.favorite-item(item.id); }
+                                        copy => { root.copy-item(item.id); }
+                                        delete => { root.delete-item(item.id); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.page == 1 : Rectangle {
+                        width: 100%; height: 100%;
+                        VerticalLayout {
+                            spacing: 0px;
+                            // category chips
+                            Rectangle {
+                                height: 38px;
+                                background: root.c-bg;
+                                Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: root.c-border-light; }
+                                HorizontalLayout {
+                                    padding-left: 8px; padding-right: 8px; padding-top: 6px; padding-bottom: 6px;
+                                    spacing: 2px;
+                                    for c[idx] in root.emoji-cats : Rectangle {
+                                        width: cat-label.preferred-width + 18px; height: 26px; border-radius: 4px;
+                                        background: root.emoji-cat == idx ? root.c-accent : (cat-ta.has-hover ? root.c-hover : transparent);
+                                        cat-label := Text { x: 9px; y: 0; height: 100%; text: c; font-size: 12px; vertical-alignment: center; color: root.emoji-cat == idx ? root.c-accent-fg : root.c-text2; }
+                                        cat-ta := TouchArea { clicked => { root.emoji-cat-clicked(idx); } mouse-cursor: pointer; }
+                                    }
+                                }
+                            }
+                            if root.emoji-rows.length == 0 : Rectangle {
+                                VerticalLayout {
+                                    alignment: center; spacing: 8px;
+                                    Text { text: "🔍"; font-size: 36px; horizontal-alignment: center; }
+                                    Text { text: @tr("没有匹配的表情"); font-size: 13px; color: root.c-muted; horizontal-alignment: center; }
+                                }
+                            }
+                            if root.emoji-rows.length > 0 : EmojiList := ListView {
+                                width: 100%; height: 100%;
+                                for row in root.emoji-rows : Rectangle {
+                                    height: 50px; width: 100%;
+                                    HorizontalLayout {
+                                        padding-left: 10px; spacing: 2px;
+                                        EmojiCell { ch: row.c0; picked(ch, paste) => { root.emoji-picked(ch, paste); } }
+                                        EmojiCell { ch: row.c1; picked(ch, paste) => { root.emoji-picked(ch, paste); } }
+                                        EmojiCell { ch: row.c2; picked(ch, paste) => { root.emoji-picked(ch, paste); } }
+                                        EmojiCell { ch: row.c3; picked(ch, paste) => { root.emoji-picked(ch, paste); } }
+                                        EmojiCell { ch: row.c4; picked(ch, paste) => { root.emoji-picked(ch, paste); } }
+                                        EmojiCell { ch: row.c5; picked(ch, paste) => { root.emoji-picked(ch, paste); } }
+                                        EmojiCell { ch: row.c6; picked(ch, paste) => { root.emoji-picked(ch, paste); } }
+                                        EmojiCell { ch: row.c7; picked(ch, paste) => { root.emoji-picked(ch, paste); } }
+                                        EmojiCell { ch: row.c8; picked(ch, paste) => { root.emoji-picked(ch, paste); } }
+                                        EmojiCell { ch: row.c9; picked(ch, paste) => { root.emoji-picked(ch, paste); } }
+                                        EmojiCell { ch: row.c10; picked(ch, paste) => { root.emoji-picked(ch, paste); } }
+                                        EmojiCell { ch: row.c11; picked(ch, paste) => { root.emoji-picked(ch, paste); } }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // footer status bar
+                Rectangle {
+                    height: 30px;
+                    background: root.c-statusbar;
+                    Rectangle { y: 0; width: 100%; height: 1px; background: root.c-border; }
+                    HorizontalLayout {
+                        padding-left: 12px; padding-right: 12px;
+                        spacing: 8px;
+                        Text {
+                            text: root.selected-count > 0 ? @tr("已选 {} 条 | {} 条记录", root.selected-count, root.total) : @tr("{} 条记录", root.total);
+                            font-size: 11px; color: root.c-muted; vertical-alignment: center;
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        Text {
+                            text: root.page == 1 ? @tr("单击 复制 · 双击 粘贴") : root.status-hint;
+                            font-size: 11px; color: root.c-muted; vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+        }
+
+        // ============ SETTINGS VIEW ============
+        if root.page == 2 : Rectangle {
+            width: 100%; height: 100%;
+            background: root.c-bg;
+            VerticalLayout {
+                width: root.width; height: root.height;
+                spacing: 0px;
+                Rectangle {
+                    height: 54px;
+                    background: root.c-bg;
+                    Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: root.c-border; }
+                    Rectangle { x: 12px; y: 14px; width: 26px; height: 26px; border-radius: 4px;
+                        Image { width: 16px; height: 16px; x: 5px; y: 5px; source: @image-url("icons/settings.svg"); colorize: root.c-muted; }
+                    }
+                    Text { text: @tr("设置"); x: 0; y: 0; width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center; font-size: 16px; color: root.c-text; }
+                    Rectangle { x: parent.width - 42px; y: 14px; width: 28px; height: 28px; border-radius: 4px; background: close-ta.has-hover ? root.c-hover : transparent;
+                        Image { width: 16px; height: 16px; x: 6px; y: 6px; source: @image-url("icons/x.svg"); colorize: root.c-text; }
+                        close-ta := TouchArea { clicked => { root.close-settings(); } mouse-cursor: pointer; }
+                    }
+                }
+                HorizontalLayout {
+                    vertical-stretch: 1;
+                    height: 640px;
+                    // left navigation
+                    Rectangle {
+                        width: 142px; height: 100%;
+                        background: root.c-sidebar;
+                        Rectangle { x: parent.width - 1px; width: 1px; height: 100%; background: root.c-border; }
+                        VerticalLayout {
+                            padding-top: 10px; padding-left: 8px; spacing: 4px;
+                            NavItem { idx: 0; label: @tr("通用"); icon: @image-url("icons/settings.svg"); active: root.settings-tab == 0; clicked => { root.settings-tab = 0; } }
+                            NavItem { idx: 1; label: @tr("剪贴板"); icon: @image-url("icons/clipboard-list.svg"); active: root.settings-tab == 1; clicked => { root.settings-tab = 1; } }
+                            NavItem { idx: 2; label: @tr("快捷键"); icon: @image-url("icons/keyboard.svg"); active: root.settings-tab == 2; clicked => { root.settings-tab = 2; } }
+                            NavItem { idx: 3; label: @tr("数据管理"); icon: @image-url("icons/database.svg"); active: root.settings-tab == 3; clicked => { root.settings-tab = 3; } }
+                            NavItem { idx: 4; label: @tr("扩展功能"); icon: @image-url("icons/smile.svg"); active: root.settings-tab == 4; clicked => { root.settings-tab = 4; } }
+                            NavItem { idx: 5; label: @tr("关于"); icon: @image-url("icons/info.svg"); active: root.settings-tab == 5; clicked => { root.settings-tab = 5; } }
+                        }
+                    }
+                    Rectangle {
+                        horizontal-stretch: 1; height: 100%; background: root.c-bg;
+                        ScrollView {
+                            width: 100%; height: 100%;
+                            VerticalLayout {
+                                alignment: start;
+                                padding: 16px; spacing: 8px;
+
+                                // ---------- 通用 ----------
+                                if root.settings-tab == 0 : VerticalLayout {
+                                    spacing: 6px;
+                                    Text { text: @tr("应用设置"); font-size: 14px; font-weight: 600; color: root.c-accent; }
+                                    Rectangle { height: 1px; background: root.c-border; }
+                                    HorizontalLayout { height: 34px;
+                                        Text { text: @tr("登录时启动"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                        ToggleSwitch { checked <=> root.f-auto-start; toggled => { root.settings-save(); } }
+                                    }
+                                    HorizontalLayout { height: 34px;
+                                        Text { text: @tr("静默启动"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                        ToggleSwitch { checked <=> root.f-silent-start; toggled => { root.settings-save(); } }
+                                    }
+                                    HorizontalLayout { height: 34px;
+                                        Text { text: @tr("显示菜单栏图标"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                        ToggleSwitch { checked <=> root.f-show-tray; toggled => { root.settings-save(); } }
+                                    }
+                                    HorizontalLayout { height: 34px;
+                                        Text { text: @tr("显示任务栏图标"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                        ToggleSwitch { checked <=> root.f-show-taskbar; toggled => { root.settings-save(); } }
+                                    }
+                                    Rectangle { height: 1px; background: root.c-border; }
+                                    Text { text: @tr("外观设置"); font-size: 14px; font-weight: 600; color: root.c-accent; }
+                                    HorizontalLayout { height: 34px; spacing: 4px;
+                                        Text { text: @tr("语言"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                        SegOpt { label: @tr("简体中文"); active: root.f-language == 0; clicked => { root.f-language = 0; root.settings-save(); } }
+                                        SegOpt { label: @tr("繁體中文"); active: root.f-language == 1; clicked => { root.f-language = 1; root.settings-save(); } }
+                                        SegOpt { label: "English"; active: root.f-language == 2; clicked => { root.f-language = 2; root.settings-save(); } }
+                                    }
+                                    HorizontalLayout { height: 34px; spacing: 4px;
+                                        Text { text: @tr("主题"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                        SegOpt { label: @tr("深色"); active: root.setting-dark; clicked => { root.setting-dark = true; root.toggle-theme(); } }
+                                        SegOpt { label: @tr("浅色"); active: !root.setting-dark; clicked => { root.setting-dark = false; root.toggle-theme(); } }
+                                    }
+                                    HorizontalLayout { height: 34px; spacing: 4px;
+                                        Text { text: @tr("菜单栏图标风格"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                        SegOpt { label: @tr("彩色"); active: root.f-tray-style == 0; clicked => { root.f-tray-style = 0; root.settings-save(); } }
+                                        SegOpt { label: @tr("灰色"); active: root.f-tray-style == 1; clicked => { root.f-tray-style = 1; root.settings-save(); } }
+                                    }
+                                    Rectangle { height: 1px; background: root.c-border; }
+                                    Text { text: @tr("更新设置"); font-size: 14px; font-weight: 600; color: root.c-accent; }
+                                    HorizontalLayout { height: 34px;
+                                        Text { text: @tr("自动检查更新"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                        Text { text: @tr("即将推出"); font-size: 11px; color: root.c-muted; vertical-alignment: center; }
+                                    }
+                                }
+
+                                // ---------- 剪贴板 ----------
+                                if root.settings-tab == 1 : VerticalLayout {
+                                    spacing: 6px;
+                                    Text { text: @tr("内容设置"); font-size: 14px; font-weight: 600; color: root.c-accent; }
+                                    Rectangle { height: 1px; background: root.c-border; }
+                                    HorizontalLayout { height: 34px; spacing: 4px;
+                                        Text { text: @tr("自动粘贴"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                        SegOpt { label: @tr("单击"); active: root.f-paste-trigger == 0; clicked => { root.f-paste-trigger = 0; root.settings-save(); } }
+                                        SegOpt { label: @tr("双击"); active: root.f-paste-trigger == 1; clicked => { root.f-paste-trigger = 1; root.settings-save(); } }
+                                    }
+                                    Rectangle { height: 1px; background: root.c-border; }
+                                    Text { text: @tr("窗口设置"); font-size: 14px; font-weight: 600; color: root.c-accent; }
+                                    HorizontalLayout { height: 34px; spacing: 4px;
+                                        Text { text: @tr("窗口位置"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                        SegOpt { label: @tr("跟随鼠标"); active: root.f-window-pos == 0; clicked => { root.f-window-pos = 0; root.settings-save(); } }
+                                        SegOpt { label: @tr("记住位置"); active: root.f-window-pos == 1; clicked => { root.f-window-pos = 1; root.settings-save(); } }
+                                        SegOpt { label: @tr("居中显示"); active: root.f-window-pos == 2; clicked => { root.f-window-pos = 2; root.settings-save(); } }
+                                    }
+                                    HorizontalLayout { height: 34px;
+                                        Text { text: @tr("激活时回到顶部"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                        ToggleSwitch { checked <=> root.f-scroll-top; toggled => { root.settings-save(); } }
+                                    }
+                                    HorizontalLayout { height: 34px;
+                                        Text { text: @tr("激活时切换至全部分组"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                        ToggleSwitch { checked <=> root.f-reset-filter; toggled => { root.settings-save(); } }
+                                    }
+                                    HorizontalLayout { height: 34px;
+                                        Text { text: @tr("激活时清空搜索栏"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                        ToggleSwitch { checked <=> root.f-clear-search; toggled => { root.settings-save(); } }
+                                    }
+                                }
+
+                                // ---------- 快捷键 ----------
+                                if root.settings-tab == 2 : VerticalLayout {
+                                    spacing: 6px;
+                                    Text { text: @tr("快捷键设置"); font-size: 14px; font-weight: 600; color: root.c-accent; }
+                                    Rectangle { height: 1px; background: root.c-border; }
+                                    HorizontalLayout { height: 34px;
+                                        Text { text: @tr("呼出/隐藏面板"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                        hk-recorder-focus := FocusScope {
+                                            width: hotkey-display.preferred-width + 20px; height: 28px;
+                                            Rectangle { width: 100%; height: 100%; border-radius: 4px; background: root.c-elev; border-width: 1px; border-color: root.recording-hotkey ? root.c-accent : root.c-border;
+                                                TouchArea { clicked => { root.recording-hotkey = true; hk-recorder-focus.focus(); } mouse-cursor: pointer; }
+                                            }
+                                            hotkey-display := Text { text: root.recording-hotkey ? @tr("请按下快捷键…") : root.setting-hotkey; font-size: 12px; color: root.recording-hotkey ? root.c-accent : root.c-text; x: 10px; y: 0; height: 100%; vertical-alignment: center; }
+                                            key-pressed(ev) => {
+                                                if (root.recording-hotkey) {
+                                                    if (ev.text == Key.Shift || ev.text == Key.Control || ev.text == Key.Alt || ev.text == Key.Meta || ev.text == Key.ShiftR || ev.text == Key.ControlR || ev.text == Key.MetaR) { return accept; }
+                                                    root.hotkey-key(ev.modifiers.control, ev.modifiers.shift, ev.modifiers.alt, ev.modifiers.meta, ev.text);
+                                                    return accept;
+                                                }
+                                                return reject;
+                                            }
+                                        }
+                                    }
+                                    Rectangle { height: 1px; background: root.c-border; }
+                                    Text { text: @tr("切换分类"); font-size: 14px; font-weight: 600; color: root.c-accent; }
+                                    HorizontalLayout { height: 34px;
+                                        Text { text: @tr("启用切换分类快捷键"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                        ToggleSwitch { checked <=> root.setting-tab-hotkeys; toggled => { root.settings-save(); } }
+                                    }
+                                    HorizontalLayout { height: 30px; spacing: 4px; Text { text: @tr("收藏"); font-size: 13px; color: root.c-text2; vertical-alignment: center; horizontal-stretch: 1; } Text { text: "Alt + 1"; font-size: 12px; color: root.c-text; vertical-alignment: center; } }
+                                    HorizontalLayout { height: 30px; spacing: 4px; Text { text: @tr("文本"); font-size: 13px; color: root.c-text2; vertical-alignment: center; horizontal-stretch: 1; } Text { text: "Alt + 2"; font-size: 12px; color: root.c-text; vertical-alignment: center; } }
+                                    HorizontalLayout { height: 30px; spacing: 4px; Text { text: @tr("图片"); font-size: 13px; color: root.c-text2; vertical-alignment: center; horizontal-stretch: 1; } Text { text: "Alt + 3"; font-size: 12px; color: root.c-text; vertical-alignment: center; } }
+                                    HorizontalLayout { height: 30px; spacing: 4px; Text { text: @tr("文件"); font-size: 13px; color: root.c-text2; vertical-alignment: center; horizontal-stretch: 1; } Text { text: "Alt + 4"; font-size: 12px; color: root.c-text; vertical-alignment: center; } }
+                                    HorizontalLayout { height: 30px; spacing: 4px; Text { text: @tr("链接"); font-size: 13px; color: root.c-text2; vertical-alignment: center; horizontal-stretch: 1; } Text { text: "Alt + 5"; font-size: 12px; color: root.c-text; vertical-alignment: center; } }
+                                    HorizontalLayout { height: 30px; spacing: 4px; Text { text: @tr("代码"); font-size: 13px; color: root.c-text2; vertical-alignment: center; horizontal-stretch: 1; } Text { text: "Alt + 6"; font-size: 12px; color: root.c-text; vertical-alignment: center; } }
+                                    Rectangle { height: 1px; background: root.c-border; }
+                                    Text { text: @tr("应用内快捷键"); font-size: 14px; font-weight: 600; color: root.c-accent; }
+                                    Text { text: @tr("仅在面板内生效，不参与全局注册，无需开关。"); font-size: 12px; color: root.c-text2; }
+                                    Text { text: @tr("Tab / ← →：切换分类　　↑ ↓：选择条目　　Enter：粘贴所选"); font-size: 12px; color: root.c-text2; wrap: word-wrap; }
+                                    Text { text: @tr("Space：预览详情　　Esc：关闭面板　　Delete：删除选中"); font-size: 12px; color: root.c-text2; wrap: word-wrap; }
+                                }
+
+                                // ---------- 数据管理 ----------
+                                if root.settings-tab == 3 : VerticalLayout {
+                                    spacing: 6px;
+                                    Text { text: @tr("数据安全"); font-size: 14px; font-weight: 600; color: root.c-accent; }
+                                    Rectangle { height: 1px; background: root.c-border; }
+                                    Text { text: @tr("所有文本内容使用 AES-256-GCM 加密存储，密钥保存在系统密钥环中。"); font-size: 12px; color: root.c-text2; wrap: word-wrap; }
+                                    HorizontalLayout { height: 34px;
+                                        Text { text: @tr("数据目录"); font-size: 13px; color: root.c-text; vertical-alignment: center; width: 120px; }
+                                        Text { text: root.setting-data-dir; font-size: 11px; color: root.c-text2; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                    }
+                                    Rectangle { height: 1px; background: root.c-border; }
+                                    Text { text: @tr("存储设置"); font-size: 14px; font-weight: 600; color: root.c-accent; }
+                                    HorizontalLayout { height: 34px;
+                                        Text { text: @tr("最大保留条数"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                        Text { text: @tr("0=不限制"); font-size: 10px; color: root.c-muted; vertical-alignment: center; }
+                                        Rectangle { width: 26px; height: 26px; border-radius: 4px; background: mi-minus.has-hover ? root.c-hover : root.c-elev; border-width: 1px; border-color: root.c-border;
+                                            Text { text: "−"; font-size: 16px; color: root.c-text; horizontal-alignment: center; vertical-alignment: center; }
+                                            mi-minus := TouchArea { clicked => { root.setting-max-items = max(0, root.setting-max-items - 100); root.settings-save(); } mouse-cursor: pointer; }
+                                        }
+                                        Text { text: root.setting-max-items; font-size: 13px; color: root.c-text; width: 54px; horizontal-alignment: center; vertical-alignment: center; }
+                                        Rectangle { width: 26px; height: 26px; border-radius: 4px; background: mi-plus.has-hover ? root.c-hover : root.c-elev; border-width: 1px; border-color: root.c-border;
+                                            Text { text: "+"; font-size: 16px; color: root.c-text; horizontal-alignment: center; vertical-alignment: center; }
+                                            mi-plus := TouchArea { clicked => { root.setting-max-items = min(100000, root.setting-max-items + 100); root.settings-save(); } mouse-cursor: pointer; }
+                                        }
+                                    }
+                                    HorizontalLayout { height: 34px;
+                                        Text { text: @tr("最大保留天数"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                        Text { text: @tr("0=不限制"); font-size: 10px; color: root.c-muted; vertical-alignment: center; }
+                                        Rectangle { width: 26px; height: 26px; border-radius: 4px; background: md-minus.has-hover ? root.c-hover : root.c-elev; border-width: 1px; border-color: root.c-border;
+                                            Text { text: "−"; font-size: 16px; color: root.c-text; horizontal-alignment: center; vertical-alignment: center; }
+                                            md-minus := TouchArea { clicked => { root.setting-max-days = max(0, root.setting-max-days - 1); root.settings-save(); } mouse-cursor: pointer; }
+                                        }
+                                        Text { text: root.setting-max-days; font-size: 13px; color: root.c-text; width: 54px; horizontal-alignment: center; vertical-alignment: center; }
+                                        Rectangle { width: 26px; height: 26px; border-radius: 4px; background: md-plus.has-hover ? root.c-hover : root.c-elev; border-width: 1px; border-color: root.c-border;
+                                            Text { text: "+"; font-size: 16px; color: root.c-text; horizontal-alignment: center; vertical-alignment: center; }
+                                            md-plus := TouchArea { clicked => { root.setting-max-days = min(100000, root.setting-max-days + 1); root.settings-save(); } mouse-cursor: pointer; }
+                                        }
+                                    }
+                                    Rectangle { height: 1px; background: root.c-border; }                                    Text { text: @tr("导入导出"); font-size: 14px; font-weight: 600; color: root.c-accent; }
+                                    HorizontalLayout { height: 34px;
+                                        Text { text: @tr("导出数据（JSON，不含图片二进制）"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                        Rectangle { width: 110px; height: 30px; border-radius: 4px; background: root.c-elev; border-width: 1px; border-color: root.c-border;
+                                            Text { text: @tr("导出 JSON"); font-size: 12px; color: root.c-text; horizontal-alignment: center; vertical-alignment: center; }
+                                            TouchArea { clicked => { root.key-action("export-json"); } mouse-cursor: pointer; }
+                                        }
+                                    }
+                                    HorizontalLayout { height: 34px;
+                                        Text { text: @tr("导入数据"); font-size: 13px; color: root.c-muted; vertical-alignment: center; horizontal-stretch: 1; }
+                                        Text { text: @tr("即将推出"); font-size: 11px; color: root.c-muted; vertical-alignment: center; }
+                                    }
+                                    Rectangle { height: 1px; background: root.c-border; }
+                                    Rectangle { width: 170px; height: 34px; border-radius: 4px; background: root.c-elev; border-width: 1px; border-color: root.c-danger;
+                                        Text { text: @tr("清空非收藏历史"); font-size: 12px; color: root.c-danger; horizontal-alignment: center; vertical-alignment: center; }
+                                        TouchArea { clicked => { root.clear-history(); } mouse-cursor: pointer; }
+                                    }
+                                }
+
+                                if root.settings-tab == 4 : VerticalLayout {
+                                    spacing: 6px;
+                                    Text { text: "Emoji"; font-size: 14px; font-weight: 600; color: root.c-accent; }
+                                    Rectangle { height: 1px; background: root.c-border; }
+                                    HorizontalLayout { height: 34px;
+                                        Text { text: @tr("启用 Emoji 功能"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                        ToggleSwitch { checked <=> root.setting-emoji-enabled; toggled => { root.settings-save(); } }
+                                    }
+                                    HorizontalLayout { height: 34px;
+                                        Text { text: @tr("显示完整表情库（物品/旗帜 + 肤色）"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                        ToggleSwitch { checked <=> root.setting-extended-emoji; toggled => { root.settings-save(); } }
+                                    }
+                                    Text { text: @tr("关闭 Emoji 功能后隐藏 Emoji 入口并释放相关数据；完整表情库切换后立即生效。"); font-size: 12px; color: root.c-text2; wrap: word-wrap; }
+                                }
+
+                                if root.settings-tab == 5 : VerticalLayout {
+                                    spacing: 8px;
+                                    HorizontalLayout { height: 72px; spacing: 12px;
+                                        Image { width: 64px; height: 64px; source: @image-url("../build/appicon.png"); }
+                                        VerticalLayout { spacing: 2px;
+                                            Text { text: "Arpeggio"; font-size: 20px; font-weight: 600; color: root.c-text; }
+                                            Text { text: "v0.1.2 (Rust + Slint)"; font-size: 12px; color: root.c-text2; }
+                                        }
+                                    }
+                                    Text { text: @tr("跨平台剪切板管理工具"); font-size: 13px; color: root.c-text2; }
+                                    Rectangle { height: 1px; background: root.c-border; }
+                                    HorizontalLayout { height: 28px; Text { text: @tr("技术栈"); font-size: 12px; color: root.c-muted; width: 80px; } Text { text: "Rust · Slint · SQLite"; font-size: 12px; color: root.c-text2; } }
+                                    HorizontalLayout { height: 28px; Text { text: @tr("官网"); font-size: 12px; color: root.c-muted; width: 80px; } Text { text: "github.com/Crequency/Arpeggio"; font-size: 12px; color: root.c-accent; } }
+                                    HorizontalLayout { height: 28px; Text { text: @tr("开源协议"); font-size: 12px; color: root.c-muted; width: 80px; } Text { text: @tr("Apache-2.0（Slint 授权待迁移）"); font-size: 12px; color: root.c-text2; } }
+                                }
+
+                                Rectangle { height: 1px; background: root.c-border; }
+                                HorizontalLayout { spacing: 8px;
+                                    Rectangle { width: 110px; height: 34px; border-radius: 4px; background: root.c-accent;
+                                        Text { text: @tr("保存设置"); font-size: 12px; color: root.c-accent-fg; horizontal-alignment: center; vertical-alignment: center; }
+                                        TouchArea { clicked => { root.settings-save(); } mouse-cursor: pointer; }
+                                    }
+                                    Text { text: @tr("更改会立即保存并生效（热键切换立即重新注册）。"); font-size: 11px; color: root.c-muted; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ============ DETAIL OVERLAY ============
+        if root.detail-visible : Rectangle {
+            width: 100%; height: 100%;
+            Rectangle { width: 100%; height: 100%; background: #00000066; }
+            Rectangle {
+                x: 36px; y: 70px; width: parent.width - 72px; height: parent.height - 140px;
+                background: root.c-elev; border-radius: 8px; border-width: 1px; border-color: root.c-border; clip: true;
+                VerticalLayout {
+                    spacing: 0px;
+                    Rectangle {
+                        height: 42px;
+                        Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: root.c-border; }
+                        Text { text: @tr("详情"); x: 14px; y: 0; height: 100%; vertical-alignment: center; font-size: 14px; font-weight: 600; color: root.c-text; }
+                        Rectangle { x: parent.width - 36px; y: 8px; width: 26px; height: 26px; border-radius: 4px; background: detail-close-ta.has-hover ? root.c-hover : transparent;
+                            Image { x: 5px; y: 5px; width: 16px; height: 16px; source: @image-url("icons/x.svg"); colorize: root.c-text; }
+                            detail-close-ta := TouchArea { clicked => { root.key-action("escape"); } mouse-cursor: pointer; }
+                        }
+                    }
+                    Rectangle { height: 30px;
+                        Text { text: root.detail-meta; x: 14px; y: 0; height: 100%; vertical-alignment: center; font-size: 11px; color: root.c-muted; }
+                    }
+                    Rectangle { height: 1px; background: root.c-border-light; }
+                    ScrollView {
+                        width: 100%; height: 100%;
+                        Rectangle {
+                            VerticalLayout {
+                                padding: 14px;
+                                Text { text: root.detail-content; font-size: 13px; color: root.c-text; wrap: word-wrap; }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ============ TOAST ============
+        if root.toast != "" : Rectangle {
+            x: (parent.width - self.width) / 2; y: parent.height - 56px;
+            width: toast-text.preferred-width + 32px; height: 32px;
+            border-radius: 6px; background: root.c-text;
+            toast-text := Text { text: root.toast; x: 16px; y: 0; height: 100%; vertical-alignment: center; font-size: 12px; color: root.c-bg; }
+            TouchArea { clicked => { root.clear-toast(); } mouse-cursor: pointer; }
+        }
+
+        // ============ CONTEXT MENU ============
+        if root.ctx-visible : Rectangle {
+            width: 100%; height: 100%;
+            TouchArea { clicked => { root.ctx-action("close"); } }
+            Rectangle {
+                x: min(root.ctx-x, root.width - 196px);
+                y: min(root.ctx-y, root.height - root.ctx-menu-height);
+                width: 188px;
+                height: root.ctx-menu-height;
+                background: root.c-elev;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: root.c-border;
+                TouchArea { }
+                VerticalLayout {
+                    padding: 4px; spacing: 0px;
+                    if root.ctx-multi : CtxItem { label: @tr("批量删除"); icon: @image-url("icons/trash-2.svg"); danger: true; clicked => { root.ctx-action("delete"); } }
+                    if !root.ctx-multi : VerticalLayout {
+                        spacing: 0px;
+                        CtxItem { label: @tr("粘贴"); icon: @image-url("icons/copy.svg"); clicked => { root.ctx-action("paste"); } }
+                        CtxItem { label: @tr("复制"); icon: @image-url("icons/copy.svg"); clicked => { root.ctx-action("copy"); } }
+                        CtxItem { label: @tr("查看详情"); icon: @image-url("icons/eye.svg"); clicked => { root.ctx-action("detail"); } }
+                        CtxItem { label: @tr("备注"); icon: @image-url("icons/edit-3.svg"); clicked => { root.ctx-action("note"); } }
+                        CtxSep { }
+                        CtxItem { label: root.ctx-favorite ? @tr("取消收藏") : @tr("收藏"); icon: @image-url("icons/star.svg"); clicked => { root.ctx-action("favorite"); } }
+                        if root.ctx-is-image : CtxItem { label: @tr("保存图片"); icon: @image-url("icons/download.svg"); clicked => { root.ctx-action("save-image"); } }
+                        if root.ctx-is-file : CtxItem { label: @tr("在资源管理器中显示"); icon: @image-url("icons/folder-open.svg"); clicked => { root.ctx-action("reveal"); } }
+                        if root.ctx-is-link : CtxItem { label: @tr("在浏览器中打开"); icon: @image-url("icons/external-link.svg"); clicked => { root.ctx-action("open-link"); } }
+                        CtxSep { }
+                        CtxItem { label: @tr("删除"); icon: @image-url("icons/trash-2.svg"); danger: true; clicked => { root.ctx-action("delete"); } }
+                    }
+                }
+            }
+        }
+
+        // ============ CONFIRM DIALOG ============
+        if root.confirm-visible : Rectangle {
+            width: 100%; height: 100%;
+            background: #00000066;
+            Rectangle {
+                x: (parent.width - 360px) / 2; y: (parent.height - 190px) / 2;
+                width: 360px; height: 190px;
+                background: root.c-elev; border-radius: 8px; border-width: 1px; border-color: root.c-border;
+                VerticalLayout {
+                    padding: 20px; spacing: 12px; alignment: start;
+                    Text { text: @tr("确认操作"); font-size: 15px; font-weight: 600; color: root.c-text; }
+                    Text { text: root.confirm-message; font-size: 13px; color: root.c-text2; wrap: word-wrap; horizontal-stretch: 1; }
+                    Rectangle { height: 1px; background: root.c-border-light; }
+                    HorizontalLayout { alignment: end; spacing: 8px;
+                        Rectangle { width: 70px; height: 32px; border-radius: 4px; background: cancel-ta.has-hover ? root.c-hover : root.c-bg; border-width: 1px; border-color: root.c-border;
+                            Text { text: @tr("取消"); font-size: 12px; color: root.c-text; horizontal-alignment: center; vertical-alignment: center; }
+                            cancel-ta := TouchArea { clicked => { root.confirm-cancel(); } mouse-cursor: pointer; }
+                        }
+                        Rectangle { width: 70px; height: 32px; border-radius: 4px; background: root.c-accent;
+                            Text { text: @tr("确定"); font-size: 12px; color: root.c-accent-fg; horizontal-alignment: center; vertical-alignment: center; }
+                            ok-ta := TouchArea { clicked => { root.confirm-ok(); } mouse-cursor: pointer; }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ============ NOTE DIALOG ============
+        if root.note-visible : Rectangle {
+            width: 100%; height: 100%;
+            background: #00000066;
+            Rectangle {
+                x: (parent.width - 400px) / 2; y: (parent.height - 170px) / 2;
+                width: 400px; height: 170px;
+                background: root.c-elev; border-radius: 8px; border-width: 1px; border-color: root.c-border;
+                VerticalLayout {
+                    padding: 18px; spacing: 12px; alignment: start;
+                    Text { text: @tr("备注"); font-size: 15px; font-weight: 600; color: root.c-text; }
+                    Rectangle {
+                        height: 34px; border-radius: 4px; background: root.c-bg; border-width: 1px; border-color: note-input.has-focus ? root.c-accent : root.c-border;
+                        note-input := TextInput {
+                            x: 8px; y: 0; width: parent.width - 16px; height: 100%;
+                            text <=> root.note-text;
+                            single-line: true;
+                            font-size: 13px;
+                            color: root.c-text;
+                            vertical-alignment: center;
+                            accepted => { root.note-save(); }
+                            key-pressed(ev) => { if (ev.text == Key.Escape) { root.note-cancel(); return accept; } return reject; }
+                        }
+                    }
+                    HorizontalLayout { alignment: end; spacing: 8px;
+                        Rectangle { width: 70px; height: 32px; border-radius: 4px; background: nc-ta.has-hover ? root.c-hover : root.c-bg; border-width: 1px; border-color: root.c-border;
+                            Text { text: @tr("取消"); font-size: 12px; color: root.c-text; horizontal-alignment: center; vertical-alignment: center; }
+                            nc-ta := TouchArea { clicked => { root.note-cancel(); } mouse-cursor: pointer; }
+                        }
+                        Rectangle { width: 70px; height: 32px; border-radius: 4px; background: root.c-accent;
+                            Text { text: @tr("保存"); font-size: 12px; color: root.c-accent-fg; horizontal-alignment: center; vertical-alignment: center; }
+                            TouchArea { clicked => { root.note-save(); } mouse-cursor: pointer; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,1849 @@
+use crate::clipboard;
+use crate::config::{Paths, Settings};
+use crate::crypto::{load_or_create_key, Cipher};
+use crate::hotkey::{parse_hotkey, spawn_hotkeys, HotkeyService, HotkeySpec};
+use crate::platform;
+use crate::storage::{meta_parts, ClipItem, ListQuery, Repo};
+use crate::{AppTray, AppWindow, EmojiRow, ItemView, Palette};
+use serde::Deserialize;
+use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel, Weak};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+const PAGE_MAIN: i32 = 0;
+const PAGE_EMOJI: i32 = 1;
+const PAGE_SETTINGS: i32 = 2;
+
+static WINDOW_VISIBLE: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static TRAY_HANDLE: RefCell<Option<AppTray>> = RefCell::new(None);
+}
+
+fn sync_tray_visible(show: bool) {
+    TRAY_HANDLE.with(|cell| {
+        if let Some(tray) = cell.borrow().as_ref() {
+            let r = if show { tray.show() } else { tray.hide() };
+            if let Err(e) = r {
+                eprintln!("tray visibility: {e}");
+            }
+        }
+    });
+}
+
+fn apply_auto_start(enabled: bool) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    let key = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+    if enabled {
+        if let Ok(exe) = std::env::current_exe() {
+            let val = format!("\"{}\"", exe.display());
+            let r = std::process::Command::new("reg")
+                .args([
+                    "add", key, "/v", "Arpeggio", "/t", "REG_SZ", "/d", &val, "/f",
+                ])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+            if let Err(e) = r {
+                eprintln!("auto-start add: {e}");
+            }
+        }
+    } else {
+        let r = std::process::Command::new("reg")
+            .args(["delete", key, "/v", "Arpeggio", "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+        if let Err(e) = r {
+            eprintln!("auto-start delete: {e}");
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct EmojiEntry {
+    ch: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    k: String,
+    #[serde(default)]
+    c: usize,
+}
+
+#[derive(Deserialize)]
+struct EmojiData {
+    cats: Vec<String>,
+    entries: Vec<EmojiEntry>,
+}
+
+pub struct State {
+    pub paths: Paths,
+    pub settings: Settings,
+    pub repo: Arc<Mutex<Repo>>,
+    pub items: Vec<ClipItem>,
+    pub total: i64,
+    pub selected_id: i64,
+    pub filter: usize,
+    pub keyword: String,
+    pub page: i32,
+    pub topmost: bool,
+    pub prev_hwnd: isize,
+    pub hotkeys: Option<HotkeyService>,
+    pub thumb_cache: HashMap<i64, (u32, u32, Vec<u8>)>,
+    pub emoji: Vec<EmojiEntry>,
+    pub emoji_cats: Vec<String>,
+    pub emoji_cat: usize,
+    pub list_page: usize,
+    pub multi: Vec<i64>,
+    pub context_id: i64,
+    pub note_id: i64,
+    pub pending_action: String,
+    pub pending_delete: Vec<i64>,
+}
+
+fn filter_kind(filter: usize) -> (String, bool) {
+    match filter {
+        1 => (String::new(), true),
+        2 => ("text".into(), false),
+        3 => ("image".into(), false),
+        4 => ("file".into(), false),
+        5 => ("link".into(), false),
+        6 => ("code".into(), false),
+        _ => (String::new(), false),
+    }
+}
+
+fn image_from_rgba(w: u32, h: u32, rgba: &[u8]) -> Image {
+    let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(w, h);
+    buf.make_mut_bytes().copy_from_slice(rgba);
+    Image::from_rgba8(buf)
+}
+
+fn make_thumb(it: &ClipItem, cache: &mut HashMap<i64, (u32, u32, Vec<u8>)>) -> Image {
+    if it.kind != "image" || it.image_path.is_empty() {
+        return Image::default();
+    }
+    if let Some((w, h, rgba)) = cache.get(&it.id) {
+        return image_from_rgba(*w, *h, rgba);
+    }
+    let img = match image::open(&it.image_path) {
+        Ok(img) => img,
+        Err(_) => return Image::default(),
+    };
+    let small = img.thumbnail(280, 280).to_rgba8();
+    let (w, h) = (small.width(), small.height());
+    if w == 0 || h == 0 {
+        return Image::default();
+    }
+    let raw = small.as_raw().clone();
+    cache.insert(it.id, (w, h, raw.clone()));
+    image_from_rgba(w, h, &raw)
+}
+
+fn make_view(
+    it: &ClipItem,
+    cache: &mut HashMap<i64, (u32, u32, Vec<u8>)>,
+    allow_thumb: bool,
+    multi_selected: bool,
+    group_kind: &str,
+) -> ItemView {
+    let parts = meta_parts(it);
+    let meta = parts.join(" · ");
+    let meta_short = if parts.len() >= 2 {
+        format!("{} · {}", parts[parts.len() - 2], parts[parts.len() - 1])
+    } else {
+        meta.clone()
+    };
+    let preview = if !it.note.is_empty() {
+        it.note.clone()
+    } else if it.preview.is_empty() {
+        "(空)".to_string()
+    } else {
+        it.preview.clone()
+    };
+    let is_image = it.kind == "image";
+    let row_height = match group_kind {
+        "image" => 138.0,
+        "text" => 52.0,
+        _ => {
+            if is_image {
+                138.0
+            } else {
+                86.0
+            }
+        }
+    };
+    let thumb = if is_image && allow_thumb {
+        make_thumb(it, cache)
+    } else {
+        Image::default()
+    };
+    ItemView {
+        id: it.id as i32,
+        kind: it.kind.clone().into(),
+        meta: meta.into(),
+        preview: preview.into(),
+        multi_selected,
+        favorite: it.favorite,
+        pinned: it.pinned,
+        is_image,
+        is_file: it.kind == "file",
+        is_link: it.kind == "link",
+        has_note: !it.note.is_empty(),
+        thumb,
+        row_height,
+        group_kind: group_kind.to_string().into(),
+        meta_short: meta_short.into(),
+    }
+}
+
+fn compute_group_kinds(items: &[ClipItem]) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = vec!["single"; items.len()];
+    let mut i = 0;
+    while i < items.len() {
+        let kind = items[i].kind.as_str();
+        let mut j = i + 1;
+        while j < items.len() && items[j].kind == kind {
+            j += 1;
+        }
+        if j - i >= 2 {
+            match kind {
+                "image" => {
+                    for k in i..j {
+                        out[k] = "image";
+                    }
+                }
+                "text" | "code" => {
+                    for k in i..j {
+                        out[k] = "text";
+                    }
+                }
+                _ => {}
+            }
+        }
+        i = j;
+    }
+    out
+}
+
+fn render_items(ui: &AppWindow, st: &Arc<Mutex<State>>) {
+    let mut s = st.lock().unwrap();
+    let items_for_views = s.items.clone();
+    let group_kinds = compute_group_kinds(&items_for_views);
+    let mut views = Vec::with_capacity(items_for_views.len());
+    let mut thumb_budget: usize = if std::env::var("ARPEGGIO_NO_THUMBS")
+        .map(|v| !v.is_empty())
+        .unwrap_or(false)
+    {
+        0
+    } else {
+        8
+    };
+    for (idx, it) in items_for_views.iter().enumerate() {
+        let cached = s.thumb_cache.contains_key(&it.id);
+        let allow = cached || thumb_budget > 0;
+        if allow && !cached {
+            thumb_budget -= 1;
+        }
+        let ms = s.multi.contains(&it.id);
+        views.push(make_view(
+            it,
+            &mut s.thumb_cache,
+            allow,
+            ms,
+            group_kinds[idx],
+        ));
+    }
+    let total = s.total;
+    let selected = s.selected_id;
+    let selected_count = s.multi.len() as i32;
+    drop(s);
+    ui.set_items(ModelRc::new(VecModel::from(views)));
+    ui.set_total(total.min(i32::MAX as i64) as i32);
+    ui.set_selected_id(selected.min(i32::MAX as i64) as i32);
+    ui.set_selected_count(selected_count);
+    ui.set_loading(false);
+}
+
+fn reload(ui: &AppWindow, st: &Arc<Mutex<State>>) {
+    let (filter, keyword) = {
+        let s = st.lock().unwrap();
+        (s.filter, s.keyword.clone())
+    };
+    let (kind, favorite) = filter_kind(filter);
+    let q = ListQuery {
+        keyword,
+        kind,
+        favorite,
+        limit: 20,
+        offset: 0,
+    };
+    let result = {
+        let s = st.lock().unwrap();
+        let repo = s.repo.lock().unwrap();
+        repo.list(&q)
+    };
+    let res = match result {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("list failed: {e}");
+            return;
+        }
+    };
+    let mut s = st.lock().unwrap();
+    s.items = res.items;
+    s.total = res.total;
+    s.list_page = 1;
+    s.multi.clear();
+    if !s.items.iter().any(|it| it.id == s.selected_id) {
+        s.selected_id = s.items.first().map(|it| it.id).unwrap_or(-1);
+    }
+    drop(s);
+    render_items(ui, st);
+}
+
+/// 追加下一页（滚动到距底部 1/4 时由 Slint 的 list-near-end 回调触发）。
+fn load_more(ui: &AppWindow, st: &Arc<Mutex<State>>) {
+    let (filter, keyword, offset, total) = {
+        let s = st.lock().unwrap();
+        (s.filter, s.keyword.clone(), s.items.len(), s.total)
+    };
+    if offset as i64 >= total {
+        return;
+    }
+    let (kind, favorite) = filter_kind(filter);
+    let result = {
+        let s = st.lock().unwrap();
+        let repo = s.repo.lock().unwrap();
+        repo.list(&ListQuery {
+            keyword,
+            kind,
+            favorite,
+            limit: 20,
+            offset: offset as i64,
+        })
+    };
+    let res = match result {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("load_more failed: {e}");
+            return;
+        }
+    };
+    if res.items.is_empty() {
+        return;
+    }
+    let mut s = st.lock().unwrap();
+    s.list_page += 1;
+    s.total = res.total;
+    s.items.extend(res.items);
+    drop(s);
+    render_items(ui, st);
+}
+
+fn show_toast(ui: &AppWindow, text: &str) {
+    ui.set_toast(SharedString::from(text.to_string()));
+    let w = ui.as_weak();
+    // 简单自动消失：不阻塞 UI 线程。
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1800));
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = w.upgrade() {
+                if !ui.get_toast().is_empty() {
+                    ui.set_toast(SharedString::default());
+                }
+            }
+        });
+    });
+}
+
+fn apply_theme(ui: &AppWindow, dark: bool) {
+    ui.set_dark(dark);
+    ui.global::<Palette>().set_dark(dark);
+}
+
+fn fill_settings_ui(ui: &AppWindow, s: &Settings, paths: &Paths) {
+    apply_theme(ui, s.is_dark());
+    ui.set_setting_dark(s.is_dark());
+    ui.set_setting_max_items(s.max_items as i32);
+    ui.set_setting_max_days(s.max_days as i32);
+    ui.set_setting_emoji_enabled(s.emoji_enabled);
+    ui.set_setting_extended_emoji(s.extended_emoji);
+    ui.set_setting_tab_hotkeys(s.tab_hotkeys_enabled);
+    ui.set_setting_auto_start(s.auto_start);
+    ui.set_setting_hotkey(display_hotkey(&s.hotkey_modifiers, &s.hotkey_key).into());
+    ui.set_setting_data_dir(paths.root.to_string_lossy().to_string().into());
+    ui.set_emoji_enabled(s.emoji_enabled);
+    ui.set_f_auto_start(s.auto_start);
+    ui.set_f_silent_start(s.silent_start);
+    ui.set_f_show_tray(s.show_tray_icon);
+    ui.set_f_show_taskbar(s.show_taskbar_icon);
+    ui.set_f_language(match s.language.as_str() {
+        "zh-TW" => 1,
+        "en" => 2,
+        _ => 0,
+    });
+    ui.set_f_tray_style(if s.tray_icon_style == "gray" { 1 } else { 0 });
+    ui.set_f_paste_trigger(if s.paste_trigger == "single" { 0 } else { 1 });
+    ui.set_f_window_pos(match s.window_position.as_str() {
+        "follow" => 0,
+        "remember" => 1,
+        _ => 2,
+    });
+    ui.set_f_scroll_top(s.scroll_top_on_show);
+    ui.set_f_reset_filter(s.reset_filter_on_show);
+    ui.set_f_clear_search(s.clear_search_on_show);
+}
+
+fn hide_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
+    WINDOW_VISIBLE.store(false, Ordering::SeqCst);
+    let _ = ui.hide();
+    let mut s = st.lock().unwrap();
+    if s.page == PAGE_SETTINGS {
+        s.page = PAGE_MAIN;
+    }
+    drop(s);
+    ui.set_page(PAGE_MAIN);
+}
+
+fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
+    let prev = platform::foreground_hwnd();
+    let (reset_filter, clear_search, scroll_top, topmost) = {
+        let mut s = st.lock().unwrap();
+        s.prev_hwnd = prev;
+        if s.settings.reset_filter_on_show {
+            s.filter = 0;
+        }
+        if s.settings.clear_search_on_show {
+            s.keyword.clear();
+        }
+        if s.settings.scroll_top_on_show {
+            s.selected_id = -1;
+        }
+        s.page = PAGE_MAIN;
+        (
+            s.settings.reset_filter_on_show,
+            s.settings.clear_search_on_show,
+            s.settings.scroll_top_on_show,
+            s.topmost,
+        )
+    };
+    ui.set_page(PAGE_MAIN);
+    if reset_filter {
+        ui.set_filter(0);
+    }
+    if clear_search {
+        ui.set_search_text(SharedString::default());
+    }
+    // 先显示再定位 / 激活（与旧版一致：失焦隐藏由 focus watch 处理）。
+    let _ = ui.window().show();
+    let hwnd = platform::our_window();
+    WINDOW_VISIBLE.store(true, Ordering::SeqCst);
+    platform::center_window(hwnd);
+    platform::activate_window(hwnd);
+    if topmost {
+        platform::set_topmost(hwnd, true);
+    }
+    ui.invoke_focus_search();
+    reload(ui, st);
+    // 仅开发/截图用：ARPEGGIO_START_PAGE=emoji|settings 可直接打开对应页面
+    match std::env::var("ARPEGGIO_START_PAGE").as_deref() {
+        Ok("emoji") => {
+            {
+                st.lock().unwrap().page = PAGE_EMOJI;
+            }
+            ui.set_page(PAGE_EMOJI);
+            fill_emoji(ui, st);
+        }
+        Ok("settings") => {
+            let s = st.lock().unwrap();
+            fill_settings_ui(ui, &s.settings, &s.paths);
+            drop(s);
+            st.lock().unwrap().page = PAGE_SETTINGS;
+            let tab = std::env::var("ARPEGGIO_SETTINGS_TAB")
+                .ok()
+                .and_then(|v| v.parse::<i32>().ok())
+                .unwrap_or(0);
+            ui.set_settings_tab(tab);
+            ui.set_page(PAGE_SETTINGS);
+        }
+        Ok("menu") => {
+            let id = { st.lock().unwrap().items.first().map(|i| i.id).unwrap_or(-1) };
+            if id > 0 {
+                open_context_menu(ui, st, id, 330.0, 230.0);
+            }
+        }
+        _ => {}
+    }
+    let _ = scroll_top;
+}
+
+fn toggle_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
+    if ui.window().is_visible() {
+        hide_panel(ui, st);
+    } else {
+        show_panel(ui, st);
+    }
+}
+
+fn toggle_favorite(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
+    let cur = current_item(st, id).map(|i| i.favorite).unwrap_or(false);
+    {
+        let s = st.lock().unwrap();
+        let repo = s.repo.lock().unwrap();
+        let _ = repo.set_favorite(id, !cur);
+    }
+    reload(ui, st);
+}
+
+fn ask_delete(ui: &AppWindow, st: &Arc<Mutex<State>>, ids: Vec<i64>) {
+    let ids: Vec<i64> = ids
+        .into_iter()
+        .filter(|id| current_item(st, *id).map(|i| !i.favorite).unwrap_or(false))
+        .collect();
+    if ids.is_empty() {
+        show_toast(ui, "已收藏，不能删除。");
+        return;
+    }
+    let msg = if ids.len() == 1 {
+        "确定要删除这条记录吗？此操作无法恢复。".to_string()
+    } else {
+        format!("确定要删除选中的 {} 条记录吗？此操作无法恢复。", ids.len())
+    };
+    {
+        let mut s = st.lock().unwrap();
+        s.pending_action = "delete".into();
+        s.pending_delete = ids;
+    }
+    ui.set_confirm_message(msg.into());
+    ui.set_ctx_visible(false);
+    ui.set_confirm_visible(true);
+}
+
+fn do_delete_ids(ui: &AppWindow, st: &Arc<Mutex<State>>, ids: &[i64]) {
+    {
+        let s = st.lock().unwrap();
+        let repo = s.repo.lock().unwrap();
+        for id in ids {
+            if let Err(e) = repo.delete(*id) {
+                eprintln!("delete {id}: {e}");
+            }
+        }
+    }
+    {
+        let mut s = st.lock().unwrap();
+        for id in ids {
+            s.thumb_cache.remove(id);
+            s.items.retain(|i| i.id != *id);
+        }
+        s.multi.retain(|x| !ids.contains(x));
+        if ids.contains(&s.selected_id) {
+            s.selected_id = -1;
+        }
+    }
+    reload(ui, st);
+}
+
+fn open_context_menu(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64, x: f32, y: f32) {
+    let Some(it) = current_item(st, id) else {
+        return;
+    };
+    let multi_on = {
+        let s = st.lock().unwrap();
+        s.multi.len() > 1 && s.multi.contains(&id)
+    };
+    st.lock().unwrap().context_id = id;
+    ui.set_ctx_id(id as i32);
+    ui.set_ctx_favorite(it.favorite);
+    ui.set_ctx_is_image(it.kind == "image");
+    ui.set_ctx_is_file(it.kind == "file");
+    ui.set_ctx_is_link(it.kind == "link");
+    ui.set_ctx_multi(multi_on);
+    ui.set_ctx_x(x);
+    ui.set_ctx_y(y);
+    ui.set_ctx_visible(true);
+}
+
+fn current_item(st: &Arc<Mutex<State>>, id: i64) -> Option<ClipItem> {
+    let s = st.lock().unwrap();
+    s.items.iter().find(|it| it.id == id).cloned()
+}
+
+fn paste_item(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
+    let (kind, content, prev, hide) = {
+        let s = st.lock().unwrap();
+        let repo = s.repo.lock().unwrap();
+        let got = repo.get_content(id);
+        match got {
+            Ok((kind, content)) => (kind, content, s.prev_hwnd, s.settings.hide_on_paste),
+            Err(e) => {
+                eprintln!("paste get_content: {e}");
+                return;
+            }
+        }
+    };
+    // 写剪贴板并抑制自捕获
+    let ok = clipboard::write_item(&kind, &content);
+    if !ok {
+        show_toast(ui, "写入剪贴板失败");
+        return;
+    }
+    let _ = hide;
+    // 旧版语义：粘贴后隐藏面板、把焦点还给原窗口、再发 Ctrl+V。
+    hide_panel(ui, st);
+    if prev != 0 {
+        platform::activate_window(prev);
+    }
+    std::thread::sleep(Duration::from_millis(120));
+    platform::simulate_ctrl_v();
+    // 隐藏后把页面回到主视图
+    let mut s = st.lock().unwrap();
+    s.page = PAGE_MAIN;
+}
+
+fn copy_item(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
+    let result = {
+        let s = st.lock().unwrap();
+        let repo = s.repo.lock().unwrap();
+        repo.get_content(id)
+    };
+    match result {
+        Ok((kind, content)) => {
+            if clipboard::write_item(&kind, &content) {
+                show_toast(ui, "已复制");
+            } else {
+                show_toast(ui, "复制失败");
+            }
+        }
+        Err(e) => eprintln!("copy: {e}"),
+    }
+}
+
+fn details_for(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
+    let (kind, content, meta) = {
+        let s = st.lock().unwrap();
+        let it = s.items.iter().find(|i| i.id == id).cloned();
+        let Some(it) = it else {
+            return;
+        };
+        let repo = s.repo.lock().unwrap();
+        let c = repo.get_content(id).map(|x| x.1).unwrap_or_default();
+        (it.kind.clone(), c, meta_parts(&it).join(" · "))
+    };
+    if kind == "image" {
+        ui.set_detail_content(SharedString::from(format!("[图片] {} 字节", content.len())));
+    } else {
+        ui.set_detail_content(SharedString::from(
+            String::from_utf8_lossy(&content).to_string(),
+        ));
+    }
+    ui.set_detail_meta(meta.into());
+    ui.set_detail_visible(true);
+}
+
+fn register_hotkeys(ui_weak: Weak<AppWindow>, st: &Arc<Mutex<State>>) -> Option<HotkeyService> {
+    let (mut specs, enabled_tabs, hotkey) = {
+        let s = st.lock().unwrap();
+        (
+            Vec::<HotkeySpec>::new(),
+            s.settings.tab_hotkeys_enabled,
+            (
+                s.settings.hotkey_modifiers.clone(),
+                s.settings.hotkey_key.clone(),
+            ),
+        )
+    };
+    if let Some((mods, vk)) = parse_hotkey(&hotkey.0, &hotkey.1) {
+        specs.push(HotkeySpec { id: 1, mods, vk });
+    } else {
+        eprintln!("cannot parse main hotkey {:?}", hotkey);
+    }
+    if enabled_tabs {
+        let tab_mods = crate::hotkey::parse_mods(&["alt".to_string()]);
+        for i in 1..=6u32 {
+            let key = i.to_string();
+            if let Some(vk) = crate::hotkey::vk_from_name(&key) {
+                specs.push(HotkeySpec {
+                    id: 10 + i,
+                    mods: tab_mods,
+                    vk,
+                });
+            }
+        }
+    }
+    if specs.is_empty() {
+        return None;
+    }
+    let weak = ui_weak.clone();
+    let st_cb = st.clone();
+    let service = spawn_hotkeys(specs, move |id| {
+        let weak = weak.clone();
+        let st_cb = st_cb.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            match id {
+                1 => toggle_panel(&ui, &st_cb),
+                11..=16 => {
+                    let filter = (id - 10) as usize;
+                    {
+                        let mut s = st_cb.lock().unwrap();
+                        s.filter = filter;
+                        s.page = PAGE_MAIN;
+                    }
+                    ui.set_page(PAGE_MAIN);
+                    ui.set_filter(filter as i32);
+                    reload(&ui, &st_cb);
+                    if !ui.window().is_visible() {
+                        show_panel(&ui, &st_cb);
+                    }
+                }
+                _ => {}
+            }
+        });
+    });
+    Some(service)
+}
+
+fn fill_emoji(ui: &AppWindow, st: &Arc<Mutex<State>>) {
+    let (entries, cats, cat, keyword) = {
+        let s = st.lock().unwrap();
+        (
+            s.emoji.clone(),
+            s.emoji_cats.clone(),
+            s.emoji_cat,
+            s.keyword.to_lowercase(),
+        )
+    };
+    let kw = keyword.trim().to_string();
+    let mut chars: Vec<String> = entries
+        .iter()
+        .filter(|e| cat == 0 || e.c == cat)
+        .filter(|e| {
+            kw.is_empty()
+                || e.name.to_lowercase().contains(&kw)
+                || e.k.contains(&kw)
+                || e.ch.contains(&kw)
+        })
+        .map(|e| e.ch.clone())
+        .collect();
+    let total_emoji = chars.len() as i32;
+    let mut rows: Vec<EmojiRow> = Vec::new();
+    for chunk in chars.chunks(12) {
+        let mut cells: [String; 12] = Default::default();
+        for (i, ch) in chunk.iter().enumerate() {
+            cells[i] = ch.clone();
+        }
+        rows.push(EmojiRow {
+            c0: cells[0].clone().into(),
+            c1: cells[1].clone().into(),
+            c2: cells[2].clone().into(),
+            c3: cells[3].clone().into(),
+            c4: cells[4].clone().into(),
+            c5: cells[5].clone().into(),
+            c6: cells[6].clone().into(),
+            c7: cells[7].clone().into(),
+            c8: cells[8].clone().into(),
+            c9: cells[9].clone().into(),
+            c10: cells[10].clone().into(),
+            c11: cells[11].clone().into(),
+        });
+    }
+    chars.clear();
+    ui.set_total(total_emoji);
+    ui.set_emoji_rows(ModelRc::new(VecModel::from(rows)));
+    let cat_model: Vec<SharedString> = cats.iter().map(|s| s.as_str().into()).collect();
+    ui.set_emoji_cats(ModelRc::new(VecModel::from(cat_model)));
+    ui.set_emoji_cat(cat as i32);
+}
+
+fn export_json(ui: &AppWindow, st: &Arc<Mutex<State>>) {
+    let (items, root) = {
+        let s = st.lock().unwrap();
+        let repo = s.repo.lock().unwrap();
+        let list = repo
+            .list(&ListQuery {
+                limit: 100000,
+                ..Default::default()
+            })
+            .map(|r| r.items)
+            .unwrap_or_default();
+        (list, s.paths.root.clone())
+    };
+    let arr: Vec<serde_json::Value> = items
+        .iter()
+        .map(|it| {
+            serde_json::json!({
+                "id": it.id, "type": it.kind, "preview": it.preview, "note": it.note,
+                "size": it.size, "charCount": it.char_count, "favorite": it.favorite,
+                "pinned": it.pinned, "createdAt": it.created_at, "updatedAt": it.updated_at
+            })
+        })
+        .collect();
+    let file = root.join(format!(
+        "arpeggio-export-{}.json",
+        chrono::Local::now().format("%Y%m%d-%H%M%S")
+    ));
+    match std::fs::write(
+        &file,
+        serde_json::to_string_pretty(&arr).unwrap_or_default(),
+    ) {
+        Ok(_) => show_toast(ui, &format!("已导出到 {}", file.display())),
+        Err(e) => show_toast(ui, &format!("导出失败: {e}")),
+    }
+}
+
+fn lang_code(lang: &str) -> &'static str {
+    match lang { "en" => "en", "zh-TW" => "zh-TW", _ => "zh" }
+}
+
+fn display_hotkey(mods: &[String], key: &str) -> String {
+    let parts: Vec<String> = mods
+        .iter()
+        .map(|m| match m.to_lowercase().as_str() {
+            "ctrl" | "control" => "Ctrl".to_string(),
+            "shift" => "Shift".to_string(),
+            "alt" => "Alt".to_string(),
+            "cmd" | "super" | "win" => "Cmd".to_string(),
+            other => other.to_string(),
+        })
+        .collect();
+    if parts.is_empty() {
+        key.to_string()
+    } else {
+        format!("{}+{}", parts.join("+"), key)
+    }
+}
+
+fn normalize_hotkey_text(text: &str) -> Option<String> {
+    match text {
+        " " => return Some("Space".into()),
+        "\t" => return Some("Tab".into()),
+        "\n" | "\r" => return Some("Enter".into()),
+        "\u{1b}" => return Some("Escape".into()),
+        "\u{7f}" => return Some("Delete".into()),
+        "\u{8}" => return Some("Backspace".into()),
+        "\u{F700}" => return Some("Up".into()),
+        "\u{F701}" => return Some("Down".into()),
+        "\u{F702}" => return Some("Left".into()),
+        "\u{F703}" => return Some("Right".into()),
+        _ => {}
+    }
+    let mut chars = text.chars();
+    let c = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    let code = c as u32;
+    if (0xF704..=0xF71B).contains(&code) {
+        return Some(format!("F{}", code - 0xF704 + 1));
+    }
+    if c.is_ascii_alphanumeric() || "\x60,-./;'[]\\=".contains(c) {
+        return Some(if c.is_ascii_alphabetic() {
+            c.to_ascii_uppercase().to_string()
+        } else {
+            c.to_string()
+        });
+    }
+    None
+}
+
+fn handle_key(ui: &AppWindow, st: &Arc<Mutex<State>>, key: &str) {
+    if key == "export-json" {
+        export_json(ui, st);
+        return;
+    }
+    match key {
+        "escape" => {
+            if ui.get_ctx_visible() {
+                ui.set_ctx_visible(false);
+                return;
+            }
+            if ui.get_confirm_visible() {
+                ui.set_confirm_visible(false);
+                return;
+            }
+            if ui.get_note_visible() {
+                ui.set_note_visible(false);
+                return;
+            }
+            if ui.get_detail_visible() {
+                ui.set_detail_visible(false);
+                return;
+            }
+            let page = { st.lock().unwrap().page };
+            if page != PAGE_MAIN {
+                close_settings_or_page(ui, st);
+                return;
+            }
+            hide_panel(ui, st);
+        }
+        "tab" | "right" | "left" | "shift-tab" => {
+            let page = { st.lock().unwrap().page };
+            if page != PAGE_MAIN {
+                return;
+            }
+            let delta: i32 = if key == "left" || key == "shift-tab" {
+                -1
+            } else {
+                1
+            };
+            let mut s = st.lock().unwrap();
+            let next = ((s.filter as i32 + delta).rem_euclid(7)) as usize;
+            s.filter = next;
+            drop(s);
+            ui.set_filter(next as i32);
+            reload(ui, st);
+        }
+        "up" | "down" => {
+            let page = { st.lock().unwrap().page };
+            if page != PAGE_MAIN {
+                return;
+            }
+            let mut s = st.lock().unwrap();
+            if s.items.is_empty() {
+                return;
+            }
+            let cur = s
+                .items
+                .iter()
+                .position(|i| i.id == s.selected_id)
+                .unwrap_or(0);
+            let next = if key == "down" {
+                (cur + 1).min(s.items.len() - 1)
+            } else {
+                cur.saturating_sub(1)
+            };
+            s.selected_id = s.items[next].id;
+            let id = s.selected_id;
+            drop(s);
+            ui.set_selected_id(id as i32);
+        }
+        "enter" => {
+            let id = { st.lock().unwrap().selected_id };
+            if id > 0 {
+                paste_item(ui, st, id);
+            }
+        }
+        "space" => {
+            let id = { st.lock().unwrap().selected_id };
+            if ui.get_search_text().is_empty() && id > 0 {
+                if ui.get_detail_visible() {
+                    ui.set_detail_visible(false);
+                } else {
+                    details_for(ui, st, id);
+                }
+            }
+        }
+        "delete" => {
+            let page = { st.lock().unwrap().page };
+            if page != PAGE_MAIN {
+                return;
+            }
+            let ids: Vec<i64> = {
+                let s = st.lock().unwrap();
+                if s.multi.len() > 1 {
+                    s.multi.clone()
+                } else if s.selected_id > 0 {
+                    vec![s.selected_id]
+                } else {
+                    Vec::new()
+                }
+            };
+            if !ids.is_empty() {
+                ask_delete(ui, st, ids);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn close_settings_or_page(ui: &AppWindow, st: &Arc<Mutex<State>>) {
+    let mut s = st.lock().unwrap();
+    s.page = PAGE_MAIN;
+    drop(s);
+    ui.set_page(PAGE_MAIN);
+    reload(ui, st);
+    ui.invoke_focus_search();
+}
+
+fn save_settings_from_ui(ui: &AppWindow, st: &Arc<Mutex<State>>) {
+    let old = {
+        let s = st.lock().unwrap();
+        (
+            s.settings.max_items,
+            s.settings.max_days,
+            s.settings.auto_start,
+            s.settings.language.clone(),
+        )
+    };
+    let dark = ui.get_setting_dark();
+    let max_items = ui.get_setting_max_items() as i64;
+    let max_days = ui.get_setting_max_days() as i64;
+    let emoji_enabled = ui.get_setting_emoji_enabled();
+    let emoji_full = ui.get_setting_extended_emoji();
+    let tab_hotkeys = ui.get_setting_tab_hotkeys();
+    let f_auto = ui.get_f_auto_start();
+    let f_silent = ui.get_f_silent_start();
+    let f_tray = ui.get_f_show_tray();
+    let f_taskbar = ui.get_f_show_taskbar();
+    let f_lang = ui.get_f_language();
+    let f_tray_style = ui.get_f_tray_style();
+    let f_paste = ui.get_f_paste_trigger();
+    let f_wpos = ui.get_f_window_pos();
+    let f_scroll = ui.get_f_scroll_top();
+    let f_reset = ui.get_f_reset_filter();
+    let f_clear = ui.get_f_clear_search();
+    let (path, changed_hotkeys) = {
+        let mut s = st.lock().unwrap();
+        let prev_tabs = s.settings.tab_hotkeys_enabled;
+        s.settings.theme = if dark { "dark".into() } else { "light".into() };
+        s.settings.max_items = max_items;
+        s.settings.max_days = max_days;
+        s.settings.emoji_enabled = emoji_enabled;
+        s.settings.extended_emoji = emoji_full;
+        s.settings.tab_hotkeys_enabled = tab_hotkeys;
+        s.settings.auto_start = f_auto;
+        s.settings.silent_start = f_silent;
+        s.settings.show_tray_icon = f_tray;
+        s.settings.show_taskbar_icon = f_taskbar;
+        s.settings.language = match f_lang {
+            1 => "zh-TW".into(),
+            2 => "en".into(),
+            _ => "zh".into(),
+        };
+        s.settings.tray_icon_style = if f_tray_style == 1 {
+            "gray".into()
+        } else {
+            "color".into()
+        };
+        s.settings.paste_trigger = if f_paste == 0 {
+            "single".into()
+        } else {
+            "double".into()
+        };
+        s.settings.window_position = match f_wpos {
+            0 => "follow".into(),
+            1 => "remember".into(),
+            _ => "center".into(),
+        };
+        s.settings.scroll_top_on_show = f_scroll;
+        s.settings.reset_filter_on_show = f_reset;
+        s.settings.clear_search_on_show = f_clear;
+        s.settings.auto_start = f_auto;
+        (s.paths.settings.clone(), prev_tabs != tab_hotkeys)
+    };
+    {
+        let s = st.lock().unwrap();
+        if let Err(e) = s.settings.save(&path) {
+            eprintln!("save settings: {e}");
+        }
+    }
+    apply_theme(ui, dark);
+    ui.set_emoji_enabled(emoji_enabled);
+    let new_lang = match f_lang { 1 => "zh-TW", 2 => "en", _ => "zh" };
+    if old.3 != new_lang { let _ = slint::select_bundled_translation(lang_code(new_lang)); }
+    sync_tray_visible(f_tray);
+    if old.2 != f_auto {
+        apply_auto_start(f_auto);
+    }
+    if old.0 != max_items || old.1 != max_days {
+        let s = st.lock().unwrap();
+        let repo = s.repo.lock().unwrap();
+        if let Err(e) = repo.prune(max_items, max_days) {
+            eprintln!("prune: {e}");
+        }
+    }
+    if changed_hotkeys {
+        st.lock().unwrap().hotkeys = None; // 先释放旧注册，才能重注册相同主热键
+        let weak = ui.as_weak();
+        let svc = register_hotkeys(weak, st);
+        st.lock().unwrap().hotkeys = svc;
+    }
+    show_toast(ui, "已保存");
+}
+
+pub fn run() -> anyhow::Result<()> {
+    let paths = Paths::resolve();
+    let settings = Settings::load(&paths.settings);
+    let key = load_or_create_key(&paths.key)?;
+    let cipher = Cipher::new(&key)?;
+    let repo = Repo::open(&paths.db, &paths.images, cipher)?;
+    let repo = Arc::new(Mutex::new(repo));
+
+    let emoji_data: EmojiData = serde_json::from_str(include_str!("../ui/emoji-data.json"))
+        .unwrap_or(EmojiData {
+            cats: vec!["全部".into()],
+            entries: vec![],
+        });
+
+    let ui = AppWindow::new().map_err(|e| anyhow::anyhow!("slint new: {e}"))?;
+    if std::env::var("ARPEGGIO_SKIP_LANG").is_err() {
+        let _ = slint::select_bundled_translation(lang_code(&settings.language));
+    }
+    let st = Arc::new(Mutex::new(State {
+        paths: paths.clone(),
+        settings: settings.clone(),
+        repo: repo.clone(),
+        items: Vec::new(),
+        total: 0,
+        selected_id: -1,
+        filter: 0,
+        keyword: String::new(),
+        page: PAGE_MAIN,
+        topmost: false,
+        prev_hwnd: 0,
+        hotkeys: None,
+        thumb_cache: HashMap::new(),
+        emoji: emoji_data.entries,
+        emoji_cats: emoji_data.cats,
+        emoji_cat: 0,
+        list_page: 1,
+        multi: Vec::new(),
+        context_id: -1,
+        note_id: -1,
+        pending_action: String::new(),
+        pending_delete: Vec::new(),
+    }));
+
+    fill_settings_ui(&ui, &settings, &paths);
+    ui.set_page(PAGE_MAIN);
+    ui.set_filter(0);
+    ui.set_loading(false);
+    fill_emoji(&ui, &st);
+
+    // ---------- callbacks ----------
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_search_edited(move |text| {
+            if let Some(ui) = weak.upgrade() {
+                let page = {
+                    let mut s = st.lock().unwrap();
+                    s.keyword = text.to_string();
+                    s.page
+                };
+                if page == PAGE_EMOJI {
+                    fill_emoji(&ui, &st);
+                } else {
+                    reload(&ui, &st);
+                }
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_clear_search(move || {
+            if let Some(ui) = weak.upgrade() {
+                {
+                    st.lock().unwrap().keyword.clear();
+                }
+                ui.set_search_text(SharedString::default());
+                let page = {
+                    let s = st.lock().unwrap();
+                    s.page
+                };
+                if page == PAGE_EMOJI {
+                    fill_emoji(&ui, &st);
+                } else {
+                    reload(&ui, &st);
+                }
+                ui.invoke_focus_search();
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_filter_clicked(move |idx| {
+            if let Some(ui) = weak.upgrade() {
+                {
+                    let mut s = st.lock().unwrap();
+                    s.filter = idx.clamp(0, 6) as usize;
+                    s.page = PAGE_MAIN;
+                }
+                ui.set_page(PAGE_MAIN);
+                ui.set_filter(idx.clamp(0, 6));
+                reload(&ui, &st);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_emoji_clicked(move || {
+            if let Some(ui) = weak.upgrade() {
+                let enabled = {
+                    let mut s = st.lock().unwrap();
+                    s.page = PAGE_EMOJI;
+                    s.keyword.clear();
+                    s.settings.emoji_enabled
+                };
+                if !enabled {
+                    return;
+                }
+                ui.set_search_text(SharedString::default());
+                ui.set_page(PAGE_EMOJI);
+                fill_emoji(&ui, &st);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_emoji_cat_clicked(move |idx| {
+            if let Some(ui) = weak.upgrade() {
+                let n = {
+                    let s = st.lock().unwrap();
+                    s.emoji_cats.len()
+                };
+                if idx >= 0 && (idx as usize) < n {
+                    st.lock().unwrap().emoji_cat = idx as usize;
+                    fill_emoji(&ui, &st);
+                }
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_emoji_picked(move |ch, paste| {
+            if let Some(ui) = weak.upgrade() {
+                if !clipboard::write_text(ch.as_str()) {
+                    show_toast(&ui, "复制失败");
+                    return;
+                }
+                if !paste {
+                    show_toast(&ui, "已复制");
+                    return;
+                }
+                let prev = { st.lock().unwrap().prev_hwnd };
+                hide_panel(&ui, &st);
+                if prev != 0 {
+                    platform::activate_window(prev);
+                }
+                std::thread::sleep(Duration::from_millis(120));
+                platform::simulate_ctrl_v();
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_hotkey_key(move |ctrl, shift, alt, meta, text| {
+            if let Some(ui) = weak.upgrade() {
+                let mut mods: Vec<String> = Vec::new();
+                if ctrl {
+                    mods.push("ctrl".into());
+                }
+                if shift {
+                    mods.push("shift".into());
+                }
+                if alt {
+                    mods.push("alt".into());
+                }
+                if meta {
+                    mods.push("cmd".into());
+                }
+                if mods.is_empty() {
+                    if text.as_str() == "\u{1b}" {
+                        ui.set_recording_hotkey(false);
+                    }
+                    return;
+                }
+                let Some(key) = normalize_hotkey_text(text.as_str()) else {
+                    return;
+                };
+                if parse_hotkey(&mods, &key).is_none() {
+                    show_toast(&ui, "不支持的快捷键");
+                    return;
+                }
+                {
+                    let mut s = st.lock().unwrap();
+                    s.settings.hotkey_modifiers = mods.clone();
+                    s.settings.hotkey_key = key.clone();
+                    let _ = s.settings.save(&s.paths.settings);
+                }
+                ui.set_setting_hotkey(display_hotkey(&mods, &key).into());
+                ui.set_recording_hotkey(false);
+                st.lock().unwrap().hotkeys = None; // 先释放旧注册，避免重注册同 id 失败
+                let svc = register_hotkeys(ui.as_weak(), &st);
+                st.lock().unwrap().hotkeys = svc;
+                show_toast(&ui, "热键已更新");
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_list_near_end(move || {
+            if let Some(ui) = weak.upgrade() {
+                load_more(&ui, &st);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_item_ctrl_clicked(move |id| {
+            if let Some(ui) = weak.upgrade() {
+                let id = id as i64;
+                let mut s = st.lock().unwrap();
+                let sid = s.selected_id;
+                if s.multi.is_empty() && sid > 0 && sid != id {
+                    s.multi.push(sid);
+                }
+                if let Some(pos) = s.multi.iter().position(|x| *x == id) {
+                    s.multi.remove(pos);
+                    if s.multi.is_empty() {
+                        s.selected_id = -1;
+                    } else {
+                        s.selected_id = *s.multi.last().unwrap();
+                    }
+                } else {
+                    s.multi.push(id);
+                    s.selected_id = id;
+                }
+                drop(s);
+                render_items(&ui, &st);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_item_context_menu(move |id, x, y| {
+            if let Some(ui) = weak.upgrade() {
+                open_context_menu(&ui, &st, id as i64, x, y);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_ctx_action(move |action| {
+            if let Some(ui) = weak.upgrade() {
+                let id = { st.lock().unwrap().context_id };
+                match action.as_str() {
+                    "close" => {
+                        ui.set_ctx_visible(false);
+                    }
+                    "paste" => {
+                        ui.set_ctx_visible(false);
+                        if id > 0 {
+                            paste_item(&ui, &st, id);
+                        }
+                    }
+                    "copy" => {
+                        ui.set_ctx_visible(false);
+                        if id > 0 {
+                            copy_item(&ui, &st, id);
+                        }
+                    }
+                    "detail" => {
+                        ui.set_ctx_visible(false);
+                        if id > 0 {
+                            details_for(&ui, &st, id);
+                        }
+                    }
+                    "note" => {
+                        if let Some(it) = current_item(&st, id) {
+                            st.lock().unwrap().note_id = id;
+                            ui.set_note_id(id as i32);
+                            ui.set_note_text(it.note.clone().into());
+                            ui.set_ctx_visible(false);
+                            ui.set_note_visible(true);
+                        }
+                    }
+                    "favorite" => {
+                        ui.set_ctx_visible(false);
+                        toggle_favorite(&ui, &st, id);
+                    }
+                    "save-image" => {
+                        ui.set_ctx_visible(false);
+                        ui.invoke_save_image(id as i32);
+                    }
+                    "reveal" => {
+                        ui.set_ctx_visible(false);
+                        ui.invoke_reveal_file(id as i32);
+                    }
+                    "open-link" => {
+                        ui.set_ctx_visible(false);
+                        ui.invoke_open_link(id as i32);
+                    }
+                    "delete" => {
+                        let ids = {
+                            let s = st.lock().unwrap();
+                            if s.multi.len() > 1 {
+                                s.multi.clone()
+                            } else {
+                                vec![id]
+                            }
+                        };
+                        ask_delete(&ui, &st, ids);
+                    }
+                    _ => {
+                        ui.set_ctx_visible(false);
+                    }
+                }
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_confirm_ok(move || {
+            if let Some(ui) = weak.upgrade() {
+                let (action, ids) = {
+                    let mut s = st.lock().unwrap();
+                    let a = s.pending_action.clone();
+                    let ids = std::mem::take(&mut s.pending_delete);
+                    s.pending_action.clear();
+                    (a, ids)
+                };
+                ui.set_confirm_visible(false);
+                match action.as_str() {
+                    "delete" => do_delete_ids(&ui, &st, &ids),
+                    "clear-history" => {
+                        {
+                            let s = st.lock().unwrap();
+                            let repo = s.repo.lock().unwrap();
+                            let _ = repo.clear_non_kept();
+                        }
+                        {
+                            let mut s = st.lock().unwrap();
+                            s.selected_id = -1;
+                            s.thumb_cache.clear();
+                            s.multi.clear();
+                        }
+                        reload(&ui, &st);
+                        show_toast(&ui, "已清空");
+                    }
+                    _ => {}
+                }
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_confirm_cancel(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_confirm_visible(false);
+                let mut s = st.lock().unwrap();
+                s.pending_action.clear();
+                s.pending_delete.clear();
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_note_save(move || {
+            if let Some(ui) = weak.upgrade() {
+                let id = { st.lock().unwrap().note_id };
+                let text = ui.get_note_text().trim().to_string();
+                {
+                    let s = st.lock().unwrap();
+                    let repo = s.repo.lock().unwrap();
+                    if let Err(e) = repo.set_note(id, &text) {
+                        eprintln!("note {id}: {e}");
+                    }
+                }
+                ui.set_note_visible(false);
+                reload(&ui, &st);
+                show_toast(&ui, "备注已保存");
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_note_cancel(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_note_visible(false);
+                let _ = &st;
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_item_clicked(move |id| {
+            if let Some(ui) = weak.upgrade() {
+                let single = {
+                    let s = st.lock().unwrap();
+                    s.settings.paste_trigger == "single"
+                };
+                {
+                    let mut s = st.lock().unwrap();
+                    s.selected_id = id as i64;
+                    s.multi.clear();
+                }
+                render_items(&ui, &st);
+                if single {
+                    paste_item(&ui, &st, id as i64);
+                }
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_item_double_clicked(move |id| {
+            if let Some(ui) = weak.upgrade() {
+                {
+                    let mut s = st.lock().unwrap();
+                    s.selected_id = id as i64;
+                    s.multi.clear();
+                }
+                render_items(&ui, &st);
+                paste_item(&ui, &st, id as i64);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_copy_item(move |id| {
+            if let Some(ui) = weak.upgrade() {
+                copy_item(&ui, &st, id as i64);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_favorite_item(move |id| {
+            if let Some(ui) = weak.upgrade() {
+                toggle_favorite(&ui, &st, id as i64);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_delete_item(move |id| {
+            if let Some(ui) = weak.upgrade() {
+                ask_delete(&ui, &st, vec![id as i64]);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_save_image(move |id| {
+            if let Some(ui) = weak.upgrade() {
+                let res = {
+                    let s = st.lock().unwrap();
+                    let repo = s.repo.lock().unwrap();
+                    repo.get_content(id as i64)
+                };
+                if let Ok((_, data)) = res {
+                    let dir = dirs::picture_dir().unwrap_or_else(|| {
+                        let s = st.lock().unwrap();
+                        s.paths.root.clone()
+                    });
+                    let name = format!(
+                        "Arpeggio-{}.png",
+                        chrono::Local::now().format("%Y%m%d-%H%M%S")
+                    );
+                    let fp = dir.join(name);
+                    match std::fs::write(&fp, &data) {
+                        Ok(_) => show_toast(&ui, &format!("已保存到 {}", fp.display())),
+                        Err(e) => show_toast(&ui, &format!("保存失败: {e}")),
+                    }
+                }
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_open_link(move |id| {
+            if let Some(ui) = weak.upgrade() {
+                let res = {
+                    let s = st.lock().unwrap();
+                    let repo = s.repo.lock().unwrap();
+                    repo.get_content(id as i64)
+                };
+                if let Ok((_, data)) = res {
+                    let url = String::from_utf8_lossy(&data).to_string();
+                    let _ = open::that(url);
+                    let _ = &ui;
+                }
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_reveal_file(move |id| {
+            if let Some(ui) = weak.upgrade() {
+                let res = {
+                    let s = st.lock().unwrap();
+                    let repo = s.repo.lock().unwrap();
+                    repo.get_content(id as i64)
+                };
+                if let Ok((_, data)) = res {
+                    let text = String::from_utf8_lossy(&data).to_string();
+                    if let Some(first) = text.lines().next() {
+                        let _ = std::process::Command::new("explorer")
+                            .args([format!("/select,{}", first)])
+                            .spawn();
+                    }
+                }
+                let _ = &ui;
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_toggle_topmost(move || {
+            if let Some(ui) = weak.upgrade() {
+                let v = {
+                    let mut s = st.lock().unwrap();
+                    s.topmost = !s.topmost;
+                    s.topmost
+                };
+                ui.set_topmost(v);
+                platform::set_topmost(platform::our_window(), v);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_open_settings(move || {
+            if let Some(ui) = weak.upgrade() {
+                let s = st.lock().unwrap();
+                fill_settings_ui(&ui, &s.settings, &s.paths);
+                drop(s);
+                st.lock().unwrap().page = PAGE_SETTINGS;
+                ui.set_settings_tab(0);
+                ui.set_page(PAGE_SETTINGS);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_close_settings(move || {
+            if let Some(ui) = weak.upgrade() {
+                close_settings_or_page(&ui, &st);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_key_action(move |k| {
+            if let Some(ui) = weak.upgrade() {
+                handle_key(&ui, &st, k.as_str());
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_toggle_theme(move || {
+            if let Some(ui) = weak.upgrade() {
+                let v = ui.get_setting_dark();
+                let mut s = st.lock().unwrap();
+                s.settings.theme = if v { "dark".into() } else { "light".into() };
+                let _ = s.settings.save(&s.paths.settings);
+                drop(s);
+                apply_theme(&ui, v);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_settings_save(move || {
+            if let Some(ui) = weak.upgrade() {
+                save_settings_from_ui(&ui, &st);
+                let s = st.lock().unwrap();
+                fill_settings_ui(&ui, &s.settings, &s.paths);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
+        ui.on_clear_history(move || {
+            if let Some(ui) = weak.upgrade() {
+                {
+                    let mut s = st.lock().unwrap();
+                    s.pending_action = "clear-history".into();
+                    s.pending_delete.clear();
+                }
+                ui.set_confirm_message("确定要清空所有非收藏的历史记录吗？此操作无法恢复。".into());
+                ui.set_confirm_visible(true);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_clear_toast(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_toast(SharedString::default());
+            }
+        });
+    }
+
+    // ---------- system tray ----------
+    let tray = AppTray::new().map_err(|e| anyhow::anyhow!("tray: {e}"))?;
+    {
+        let weak = ui.as_weak();
+        let st2 = st.clone();
+        tray.on_show_requested(move || {
+            if let Some(ui) = weak.upgrade() {
+                if ui.window().is_visible() {
+                    platform::activate_window(platform::our_window());
+                    ui.invoke_focus_search();
+                } else {
+                    show_panel(&ui, &st2);
+                }
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st2 = st.clone();
+        tray.on_settings_requested(move || {
+            if let Some(ui) = weak.upgrade() {
+                if !ui.window().is_visible() {
+                    show_panel(&ui, &st2);
+                }
+                let s = st2.lock().unwrap();
+                fill_settings_ui(&ui, &s.settings, &s.paths);
+                drop(s);
+                st2.lock().unwrap().page = PAGE_SETTINGS;
+                ui.set_page(PAGE_SETTINGS);
+            }
+        });
+    }
+    tray.on_quit_requested(move || {
+        let _ = slint::quit_event_loop();
+    });
+    TRAY_HANDLE.with(|cell| {
+        *cell.borrow_mut() = Some(tray);
+    });
+    sync_tray_visible(settings.show_tray_icon);
+
+    // ---------- hotkeys ----------
+    let hk = register_hotkeys(ui.as_weak(), &st);
+    st.lock().unwrap().hotkeys = hk;
+
+    // ---------- clipboard watcher（事件驱动：AddClipboardFormatListener） ----------
+    {
+        let weak = ui.as_weak();
+        let st_w = st.clone();
+        clipboard::spawn_listener(move || {
+            if clipboard::should_suppress() {
+                return;
+            }
+            if let Some(cap) = clipboard::capture() {
+                let repo = {
+                    let s = st_w.lock().unwrap();
+                    s.repo.clone()
+                };
+                let saved = {
+                    let repo = repo.lock().unwrap();
+                    repo.save_capture(
+                        &cap.kind,
+                        cap.content,
+                        &cap.preview,
+                        cap.size,
+                        cap.char_count,
+                        &cap.language,
+                    )
+                };
+                if saved.is_ok() {
+                    let w = weak.clone();
+                    let st_ui = st_w.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = w.upgrade() {
+                            if ui.get_page() == PAGE_MAIN {
+                                reload(&ui, &st_ui);
+                            }
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    // ---------- focus watch (auto-hide on blur; only polls while visible) ----------
+    {
+        let weak = ui.as_weak();
+        let st_f = st.clone();
+        std::thread::spawn(move || {
+            let mut away = 0u8;
+            let mut ever_seen = false;
+            loop {
+                std::thread::sleep(Duration::from_millis(200));
+                if !WINDOW_VISIBLE.load(Ordering::SeqCst) {
+                    away = 0;
+                    continue;
+                }
+                let topmost = st_f.lock().unwrap().topmost;
+                let no_autohide = std::env::var("ARPEGGIO_NO_AUTOHIDE")
+                    .map(|v| !v.is_empty())
+                    .unwrap_or(false);
+                if topmost || no_autohide {
+                    away = 0;
+                    continue;
+                }
+                let hwnd = platform::our_window();
+                if hwnd == 0 {
+                    continue;
+                }
+                if platform::foreground_hwnd() == hwnd {
+                    away = 0;
+                    ever_seen = true;
+                    continue;
+                }
+                if !ever_seen {
+                    continue;
+                }
+                away += 1;
+                if away >= 3 {
+                    away = 0;
+                    let w = weak.clone();
+                    let st2 = st_f.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = w.upgrade() {
+                            hide_panel(&ui, &st2);
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    // ---------- initial load / show ----------
+    reload(&ui, &st);
+    if !settings.silent_start {
+        let w = ui.as_weak();
+        let st2 = st.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = w.upgrade() {
+                show_panel(&ui, &st2);
+            }
+        });
+    } else {
+        ui.set_search_text(SharedString::default());
+    }
+
+    // 使用 run_event_loop_until_quit：隐藏窗口后（托盘常驻语义）事件循环仍然存活。
+    slint::run_event_loop_until_quit().map_err(|e| anyhow::anyhow!("slint run: {e}"))?;
+    Ok(())
+}

@@ -1,0 +1,181 @@
+//! Windows 平台粘合：前台窗口捕获/恢复、模拟 Ctrl+V、窗口定位、自动隐藏辅助等。
+#![cfg(windows)]
+
+use windows_sys::core::BOOL;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::keybd_event;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    BringWindowToTop, EnumWindows, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
+    GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow, SetWindowPos,
+    ShowWindow, SW_SHOW,
+};
+
+pub fn foreground_hwnd() -> isize {
+    unsafe { GetForegroundWindow() as isize }
+}
+
+/// 找本进程的顶层窗口（Slint 主窗口）：按 PID + 标题 "Arpeggio" 过滤。
+/// Slint 还会创建一个用于唤醒事件循环的 "Winit Thread Event Target" 小窗口，必须排除它。
+pub fn our_window() -> isize {
+    unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let mut wpid: u32 = 0;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, &mut wpid);
+        }
+        if wpid == std::process::id() {
+            let mut buf = [0u16; 64];
+            let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+            if n > 0 && String::from_utf16_lossy(&buf[..n as usize]) == "Arpeggio" {
+                unsafe {
+                    *(lparam as *mut isize) = hwnd as isize;
+                }
+                return 0;
+            }
+        }
+        1
+    }
+    let mut found: isize = 0;
+    unsafe {
+        EnumWindows(Some(cb), &mut found as *mut isize as LPARAM);
+    }
+    if found != 0 {
+        return found;
+    }
+    // 退化：同 PID 可见窗口里面积最大的（通常是主窗口）
+    unsafe extern "system" fn cb_area(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let mut wpid: u32 = 0;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, &mut wpid);
+        }
+        if wpid == std::process::id() {
+            let mut r: RECT = unsafe { std::mem::zeroed() };
+            unsafe {
+                GetWindowRect(hwnd, &mut r);
+            }
+            let area = (r.right - r.left) as i64 * (r.bottom - r.top) as i64;
+            let state = lparam as *mut (isize, i64);
+            if area > unsafe { (*state).1 } {
+                unsafe {
+                    (*state).0 = hwnd as isize;
+                    (*state).1 = area;
+                }
+            }
+        }
+        1
+    }
+    let mut state: (isize, i64) = (0, 0);
+    unsafe {
+        EnumWindows(Some(cb_area), &mut state as *mut _ as LPARAM);
+    }
+    state.0
+}
+
+pub fn activate_window(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    let h = hwnd as HWND;
+    unsafe {
+        let fg = GetForegroundWindow();
+        let cur = GetCurrentThreadId();
+        let mut fg_tid = 0u32;
+        if !fg.is_null() {
+            fg_tid = GetWindowThreadProcessId(fg, std::ptr::null_mut());
+        }
+        let attached = fg_tid != 0 && fg_tid != cur && AttachThreadInput(cur, fg_tid, 1) != 0;
+        ShowWindow(h, SW_SHOW);
+        BringWindowToTop(h);
+        SetForegroundWindow(h);
+        if attached {
+            AttachThreadInput(cur, fg_tid, 0);
+        }
+    }
+}
+
+/// 发送 Ctrl+V 到当前前台窗口。
+pub fn simulate_ctrl_v() {
+    unsafe {
+        keybd_event(0x11, 0, 0, 0); // VK_CONTROL down
+        keybd_event(0x56, 0, 0, 0); // 'V' down
+        keybd_event(0x56, 0, 0x0002, 0); // 'V' up
+        keybd_event(0x11, 0, 0x0002, 0); // VK_CONTROL up
+    }
+}
+
+pub fn hide_window_by_handle(hwnd: isize) {
+    if hwnd != 0 {
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
+                hwnd as HWND,
+                0, /* SW_HIDE */
+            );
+        }
+    }
+}
+
+pub fn set_topmost(hwnd: isize, on: bool) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    let after: HWND = if on {
+        (-1isize) as HWND
+    } else {
+        (-2isize) as HWND
+    };
+    unsafe { SetWindowPos(hwnd as HWND, after, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004) != 0 }
+}
+
+/// 把窗口移动到主屏工作区中央（等价于 windowPosition=center）。
+pub fn center_window(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        let mut r: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd as HWND, &mut r) == 0 {
+            return;
+        }
+        let w = r.right - r.left;
+        let h = r.bottom - r.top;
+        let sw = GetSystemMetrics(0);
+        let sh = GetSystemMetrics(1);
+        let x = (sw - w) / 2;
+        let y = (sh - h) / 2;
+        SetWindowPos(
+            hwnd as HWND,
+            std::ptr::null_mut(),
+            x,
+            y,
+            0,
+            0,
+            0x0001 | 0x0004 | 0x0010,
+        );
+    }
+}
+
+/// 返回屏幕工作区大小（用于简化版 remember 位置）。
+pub fn screen_size() -> (i32, i32) {
+    unsafe { (GetSystemMetrics(0), GetSystemMetrics(1)) }
+}
+
+/// 从主题色值判断：窗口是否还在前台。
+pub fn is_foreground(hwnd: isize) -> bool {
+    hwnd != 0 && foreground_hwnd() == hwnd
+}
+
+pub fn show_by_handle(hwnd: isize) {
+    if hwnd != 0 {
+        unsafe {
+            ShowWindow(hwnd as HWND, SW_SHOW);
+        }
+    }
+}
+
+pub fn get_cursor_pos() -> (i32, i32) {
+    let mut p = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+    unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut p);
+    }
+    (p.x, p.y)
+}

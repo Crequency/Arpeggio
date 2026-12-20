@@ -1,0 +1,316 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: zh\n"
+
+msgid "Arpeggio · 剪切板管理"
+msgstr "Arpeggio · 剪切板管理"
+
+msgid "显示主面板"
+msgstr "显示主面板"
+
+msgid "打开设置"
+msgstr "打开设置"
+
+msgid "退出"
+msgstr "退出"
+
+msgid "暂无历史记录"
+msgstr "暂无历史记录"
+
+msgid "Tab/←→ 切换 · ↑↓ 选择 · 空格 预览 · Enter 粘贴 · Esc 关闭"
+msgstr "Tab/←→ 切换 · ↑↓ 选择 · 空格 预览 · Enter 粘贴 · Esc 关闭"
+
+msgid "搜索表情符号..."
+msgstr "搜索表情符号..."
+
+msgid "搜索..."
+msgstr "搜索..."
+
+msgid "全部"
+msgstr "全部"
+
+msgid "收藏"
+msgstr "收藏"
+
+msgid "文本"
+msgstr "文本"
+
+msgid "图片"
+msgstr "图片"
+
+msgid "文件"
+msgstr "文件"
+
+msgid "链接"
+msgstr "链接"
+
+msgid "代码"
+msgstr "代码"
+
+msgid "加载中..."
+msgstr "加载中..."
+
+msgid "复制一些内容试试吧"
+msgstr "复制一些内容试试吧"
+
+msgid "没有匹配的表情"
+msgstr "没有匹配的表情"
+
+msgid "单击 复制 · 双击 粘贴"
+msgstr "单击 复制 · 双击 粘贴"
+
+msgid "设置"
+msgstr "设置"
+
+msgid "通用"
+msgstr "通用"
+
+msgid "剪贴板"
+msgstr "剪贴板"
+
+msgid "快捷键"
+msgstr "快捷键"
+
+msgid "数据管理"
+msgstr "数据管理"
+
+msgid "扩展功能"
+msgstr "扩展功能"
+
+msgid "关于"
+msgstr "关于"
+
+msgid "应用设置"
+msgstr "应用设置"
+
+msgid "登录时启动"
+msgstr "登录时启动"
+
+msgid "静默启动"
+msgstr "静默启动"
+
+msgid "显示菜单栏图标"
+msgstr "显示菜单栏图标"
+
+msgid "显示任务栏图标"
+msgstr "显示任务栏图标"
+
+msgid "外观设置"
+msgstr "外观设置"
+
+msgid "语言"
+msgstr "语言"
+
+msgid "简体中文"
+msgstr "简体中文"
+
+msgid "繁體中文"
+msgstr "繁體中文"
+
+msgid "主题"
+msgstr "主题"
+
+msgid "深色"
+msgstr "深色"
+
+msgid "浅色"
+msgstr "浅色"
+
+msgid "菜单栏图标风格"
+msgstr "菜单栏图标风格"
+
+msgid "彩色"
+msgstr "彩色"
+
+msgid "灰色"
+msgstr "灰色"
+
+msgid "更新设置"
+msgstr "更新设置"
+
+msgid "自动检查更新"
+msgstr "自动检查更新"
+
+msgid "即将推出"
+msgstr "即将推出"
+
+msgid "内容设置"
+msgstr "内容设置"
+
+msgid "自动粘贴"
+msgstr "自动粘贴"
+
+msgid "单击"
+msgstr "单击"
+
+msgid "双击"
+msgstr "双击"
+
+msgid "窗口设置"
+msgstr "窗口设置"
+
+msgid "窗口位置"
+msgstr "窗口位置"
+
+msgid "跟随鼠标"
+msgstr "跟随鼠标"
+
+msgid "记住位置"
+msgstr "记住位置"
+
+msgid "居中显示"
+msgstr "居中显示"
+
+msgid "激活时回到顶部"
+msgstr "激活时回到顶部"
+
+msgid "激活时切换至全部分组"
+msgstr "激活时切换至全部分组"
+
+msgid "激活时清空搜索栏"
+msgstr "激活时清空搜索栏"
+
+msgid "快捷键设置"
+msgstr "快捷键设置"
+
+msgid "呼出/隐藏面板"
+msgstr "呼出/隐藏面板"
+
+msgid "请按下快捷键…"
+msgstr "请按下快捷键…"
+
+msgid "切换分类"
+msgstr "切换分类"
+
+msgid "启用切换分类快捷键"
+msgstr "启用切换分类快捷键"
+
+msgid "应用内快捷键"
+msgstr "应用内快捷键"
+
+msgid "仅在面板内生效，不参与全局注册，无需开关。"
+msgstr "仅在面板内生效，不参与全局注册，无需开关。"
+
+msgid "Tab / ← →：切换分类　　↑ ↓：选择条目　　Enter：粘贴所选"
+msgstr "Tab / ← →：切换分类　　↑ ↓：选择条目　　Enter：粘贴所选"
+
+msgid "Space：预览详情　　Esc：关闭面板　　Delete：删除选中"
+msgstr "Space：预览详情　　Esc：关闭面板　　Delete：删除选中"
+
+msgid "数据安全"
+msgstr "数据安全"
+
+msgid "所有文本内容使用 AES-256-GCM 加密存储，密钥保存在系统密钥环中。"
+msgstr "所有文本内容使用 AES-256-GCM 加密存储，密钥保存在系统密钥环中。"
+
+msgid "数据目录"
+msgstr "数据目录"
+
+msgid "存储设置"
+msgstr "存储设置"
+
+msgid "最大保留条数"
+msgstr "最大保留条数"
+
+msgid "0=不限制"
+msgstr "0=不限制"
+
+msgid "最大保留天数"
+msgstr "最大保留天数"
+
+msgid "导入导出"
+msgstr "导入导出"
+
+msgid "导出数据（JSON，不含图片二进制）"
+msgstr "导出数据（JSON，不含图片二进制）"
+
+msgid "导出 JSON"
+msgstr "导出 JSON"
+
+msgid "导入数据"
+msgstr "导入数据"
+
+msgid "清空非收藏历史"
+msgstr "清空非收藏历史"
+
+msgid "启用 Emoji 功能"
+msgstr "启用 Emoji 功能"
+
+msgid "显示完整表情库（物品/旗帜 + 肤色）"
+msgstr "显示完整表情库（物品/旗帜 + 肤色）"
+
+msgid "关闭 Emoji 功能后隐藏 Emoji 入口并释放相关数据；完整表情库切换后立即生效。"
+msgstr "关闭 Emoji 功能后隐藏 Emoji 入口并释放相关数据；完整表情库切换后立即生效。"
+
+msgid "跨平台剪切板管理工具"
+msgstr "跨平台剪切板管理工具"
+
+msgid "技术栈"
+msgstr "技术栈"
+
+msgid "官网"
+msgstr "官网"
+
+msgid "开源协议"
+msgstr "开源协议"
+
+msgid "Apache-2.0（Slint 授权待迁移）"
+msgstr "Apache-2.0（Slint 授权待迁移）"
+
+msgid "保存设置"
+msgstr "保存设置"
+
+msgid "更改会立即保存并生效（热键切换立即重新注册）。"
+msgstr "更改会立即保存并生效（热键切换立即重新注册）。"
+
+msgid "详情"
+msgstr "详情"
+
+msgid "批量删除"
+msgstr "批量删除"
+
+msgid "粘贴"
+msgstr "粘贴"
+
+msgid "复制"
+msgstr "复制"
+
+msgid "查看详情"
+msgstr "查看详情"
+
+msgid "备注"
+msgstr "备注"
+
+msgid "取消收藏"
+msgstr "取消收藏"
+
+msgid "保存图片"
+msgstr "保存图片"
+
+msgid "在资源管理器中显示"
+msgstr "在资源管理器中显示"
+
+msgid "在浏览器中打开"
+msgstr "在浏览器中打开"
+
+msgid "删除"
+msgstr "删除"
+
+msgid "确认操作"
+msgstr "确认操作"
+
+msgid "取消"
+msgstr "取消"
+
+msgid "确定"
+msgstr "确定"
+
+msgid "保存"
+msgstr "保存"
+
+msgid "已选 {} 条 | {} 条记录"
+msgstr "已选 {} 条 | {} 条记录"
+
+msgid "{} 条记录"
+msgstr "{} 条记录"

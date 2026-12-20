@@ -39,3 +39,4 @@ build/windows/installer/wails_tools.nsh
 *.bak-hmr
 *.bak-diag
 
+/target/
