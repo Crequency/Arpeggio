@@ -1,21 +1,17 @@
 # 发版说明索引
 
-各版本的完整发版说明按版本号存放在 [`changelog/`](./changelog/) 目录：
+历史版本（Wails/Go 时期）：
 
 | 版本 | 说明 |
 |---|---|
 | v0.1.2 | [changelog/release_notes_v0.1.2.md](./changelog/release_notes_v0.1.2.md) |
 | v0.1.1 | [changelog/release_notes_v0.1.1.md](./changelog/release_notes_v0.1.1.md) |
 
-## v0.1.2 摘要
+## Rust + Slint 重写
 
-去上游化与品牌重制：抹除全部上游品牌引用与依赖、重绘标识与全套图标（含 16/32px 简化版）、
-开发实例与生产实例共存隔离、版本号三处自检；安装目录随公司名变化，数据目录不变。
+`rust-slint-rewrite` 分支仍在迁移，尚未发布带版本号的 Rust Release。新的 CI 以 tag `v*` 触发：Windows x64 `cargo build --release --locked -j 4`，产物为 `Arpeggio_<version>_windows_x64-portable.zip` 并上传到 GitHub Release。
 
-## v0.1.1 摘要
+保留旧版摘要供追溯：
 
-首个独立版本：Windows Fluent 2 界面、列表排版优化（连续图片聚合为卡片网格、
-连续文本聚合为行组）、修复开发环境内存泄漏。
-
-CI 在 tag push 时会读取 `changelog/release_notes_v<版本>.md` 作为 GitHub Release
-正文；文件不存在则发布空说明。新增版本时请同时补一份该文件。
+- v0.1.2：去上游化与品牌重制，开发/生产数据隔离。
+- v0.1.1：首个独立版本，Windows Fluent 2 界面。

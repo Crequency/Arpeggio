@@ -1,5 +1,5 @@
 // Arpeggio — Rust + Slint rewrite
-// 视觉规格沿用 frontend/DESIGN.md 的 Fluent 2 tokens（色值来自 frontend/src/style.css）。
+// 视觉规格沿用早期 Wails 版的 Fluent 2 tokens（色值与布局对齐旧界面）。
 import { ListView, ScrollView } from "std-widgets.slint";
 
 export global Palette {
@@ -38,7 +38,7 @@ export struct ItemView {
 }
 
 export component AppTray inherits SystemTrayIcon {
-    icon: @image-url("../build/appicon.png");
+    icon: @image-url("assets/appicon.png");
     tooltip: @tr("Arpeggio · 剪切板管理");
     clicked => { root.show-requested(); }
     callback show-requested();
@@ -986,7 +986,7 @@ export component AppWindow inherits Window {
                                 if root.settings-tab == 5 : VerticalLayout {
                                     spacing: 8px;
                                     HorizontalLayout { height: 72px; spacing: 12px;
-                                        Image { width: 64px; height: 64px; source: @image-url("../build/appicon.png"); }
+                                        Image { width: 64px; height: 64px; source: @image-url("assets/appicon.png"); }
                                         VerticalLayout { spacing: 2px;
                                             Text { text: "Arpeggio"; font-size: 20px; font-weight: 600; color: root.c-text; }
                                             Text { text: "v0.1.2 (Rust + Slint)"; font-size: 12px; color: root.c-text2; }
