@@ -229,3 +229,25 @@ fn esc(s: &str) -> String {
     }
     o
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn highlights_keywords_strings_comments() {
+        let m = to_markup("let x = \"hi\"; // c\n123", "rust", false);
+        assert!(m.contains("<font color=\"#cf222e\">let</font>"), "{m}");
+        assert!(m.contains("<font color=\"#0a3069\">\"hi\"</font>"));
+        assert!(m.contains("<font color=\"#6e7781\">//&nbsp;c</font>"));
+        assert!(m.contains("<font color=\"#0550ae\">123</font>"));
+    }
+
+    #[test]
+    fn escapes_markdown_specials() {
+        let m = to_markup("a < b && *x*", "text", false);
+        assert!(m.contains("&lt;"));
+        assert!(m.contains("&amp;"));
+        assert!(m.contains("&#42;"));
+    }
+}

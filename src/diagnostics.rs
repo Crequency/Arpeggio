@@ -139,3 +139,16 @@ fn build_zip(entries: &[(String, Vec<u8>)], now: chrono::DateTime<Local>) -> Vec
 
 #[allow(dead_code)]
 pub fn _unused(_p: &Path) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zip_header_and_crc() {
+        let bytes = build_zip(&[("a.txt".to_string(), b"hello".to_vec())], Local::now());
+        assert_eq!(&bytes[..4], b"PK\x03\x04");
+        assert!(bytes.windows(5).any(|w| w == b"a.txt"));
+        assert_eq!(crc32(b"123456789"), 0xCBF43926);
+    }
+}

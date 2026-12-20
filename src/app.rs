@@ -73,7 +73,7 @@ fn apply_auto_start(enabled: bool) {
 }
 
 #[derive(Clone, Debug, Deserialize)]
-struct EmojiEntry {
+pub struct EmojiEntry {
     ch: String,
     #[serde(default)]
     name: String,
@@ -1391,7 +1391,10 @@ pub fn run() -> anyhow::Result<()> {
         });
 
     let ui = AppWindow::new().map_err(|e| anyhow::anyhow!("slint new: {e}"))?;
-    ui.set_app_version(SharedString::from(format!("v{} (Rust + Slint)", env!("CARGO_PKG_VERSION"))));
+    ui.set_app_version(SharedString::from(format!(
+        "v{} (Rust + Slint)",
+        env!("CARGO_PKG_VERSION")
+    )));
     if std::env::var("ARPEGGIO_SKIP_LANG").is_err() {
         let _ = slint::select_bundled_translation(lang_code(&settings.language));
     }
@@ -2279,4 +2282,19 @@ pub fn run() -> anyhow::Result<()> {
     // 使用 run_event_loop_until_quit：隐藏窗口后（托盘常驻语义）事件循环仍然存活。
     slint::run_event_loop_until_quit().map_err(|e| anyhow::anyhow!("slint run: {e}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::version_gt;
+
+    #[test]
+    fn version_compare() {
+        assert!(version_gt("0.2.0", "0.1.2"));
+        assert!(version_gt("v0.1.10", "0.1.2"));
+        assert!(version_gt("1.0.0", "0.9.9"));
+        assert!(!version_gt("v0.1.2", "0.1.2"));
+        assert!(!version_gt("0.1.2-beta", "0.1.2"));
+        assert!(!version_gt("0.1.1", "0.1.2"));
+    }
 }

@@ -23,19 +23,15 @@ fn suppressed() -> bool {
 
 #[cfg(windows)]
 mod win {
-    use windows_sys::Win32::Foundation::{HANDLE, HWND};
-    use windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber;
+    use windows_sys::Win32::Foundation::HANDLE;
     use windows_sys::Win32::System::DataExchange::{
         CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
     };
-    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
     use windows_sys::Win32::UI::Shell::DragQueryFileW;
 
     const CF_HDROP: u32 = 15;
 
-    pub fn sequence() -> u32 {
-        unsafe { GetClipboardSequenceNumber() }
-    }
     pub fn has_files() -> bool {
         unsafe { IsClipboardFormatAvailable(CF_HDROP) != 0 }
     }
@@ -158,9 +154,6 @@ mod win {
 
 #[cfg(not(windows))]
 mod win {
-    pub fn sequence() -> u32 {
-        0
-    }
     pub fn has_files() -> bool {
         false
     }
@@ -173,10 +166,6 @@ mod win {
     pub fn set_files(_p: &[String]) -> bool {
         false
     }
-}
-
-pub fn sequence() -> u32 {
-    win::sequence()
 }
 
 pub fn write_text(text: &str) -> bool {
@@ -285,10 +274,10 @@ fn classify_text(s: &str) -> (String, String) {
         {
             return ("code".into(), detect_language(t));
         }
-        if (t.starts_with("package ")
+        if t.starts_with("package ")
             || t.starts_with("def ")
             || t.starts_with("fn ")
-            || t.starts_with("function "))
+            || t.starts_with("function ")
         {
             return ("code".into(), detect_language(t));
         }

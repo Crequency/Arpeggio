@@ -225,6 +225,7 @@ impl Repo {
         Ok(())
     }
 
+    #[allow(dead_code)]
     pub fn count(&self) -> Result<i64> {
         Ok(self
             .conn
@@ -323,6 +324,7 @@ pub fn parse_time(s: &str) -> Option<DateTime<chrono::FixedOffset>> {
     None
 }
 
+#[allow(dead_code)]
 pub fn format_time(s: &str) -> String {
     let Some(d) = parse_time(s) else {
         return String::new();
@@ -441,6 +443,7 @@ pub fn meta_parts_lang(it: &ClipItem, lang: &str) -> Vec<String> {
 }
 
 /// 复刻前端的 metaParts：类型/语言 · 大小 · 字符数/文件数 · 时间
+#[allow(dead_code)]
 pub fn meta_parts(it: &ClipItem) -> Vec<String> {
     let mut parts: Vec<String> = Vec::new();
     if it.kind == "code" {
@@ -458,4 +461,23 @@ pub fn meta_parts(it: &ClipItem) -> Vec<String> {
     }
     parts.push(format_time(&it.updated_at));
     parts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn size_formatting() {
+        assert_eq!(format_size(1024), "1.0 KB");
+        assert_eq!(format_size(1024 * 1024), "1.0 MB");
+        assert_eq!(format_size(12), "12 B");
+    }
+
+    #[test]
+    fn time_parse_formats() {
+        assert!(parse_time("2026-12-21T03:00:00Z").is_some());
+        assert!(parse_time("2026-12-21 03:00:00+08:00").is_some());
+        assert!(parse_time("not-a-time").is_none());
+    }
 }

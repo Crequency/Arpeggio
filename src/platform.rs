@@ -7,8 +7,8 @@ use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadI
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::keybd_event;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumWindows, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
-    GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, SetForegroundWindow, SetWindowPos,
-    ShowWindow, SW_SHOW,
+    GetWindowTextW, GetWindowThreadProcessId, SetForegroundWindow, SetWindowPos, ShowWindow,
+    SW_SHOW,
 };
 
 pub fn foreground_hwnd() -> isize {
@@ -103,17 +103,6 @@ pub fn simulate_ctrl_v() {
     }
 }
 
-pub fn hide_window_by_handle(hwnd: isize) {
-    if hwnd != 0 {
-        unsafe {
-            windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
-                hwnd as HWND,
-                0, /* SW_HIDE */
-            );
-        }
-    }
-}
-
 pub fn set_topmost(hwnd: isize, on: bool) -> bool {
     if hwnd == 0 {
         return false;
@@ -154,24 +143,6 @@ pub fn center_window(hwnd: isize) {
     }
 }
 
-/// 返回屏幕工作区大小（用于简化版 remember 位置）。
-pub fn screen_size() -> (i32, i32) {
-    unsafe { (GetSystemMetrics(0), GetSystemMetrics(1)) }
-}
-
-/// 从主题色值判断：窗口是否还在前台。
-pub fn is_foreground(hwnd: isize) -> bool {
-    hwnd != 0 && foreground_hwnd() == hwnd
-}
-
-pub fn show_by_handle(hwnd: isize) {
-    if hwnd != 0 {
-        unsafe {
-            ShowWindow(hwnd as HWND, SW_SHOW);
-        }
-    }
-}
-
 pub fn get_cursor_pos() -> (i32, i32) {
     let mut p = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
     unsafe {
@@ -203,7 +174,7 @@ pub fn acquire_single_instance(name: &str) -> bool {
         }
         false
     } else {
-        std::mem::forget(handle); // 进程退出时由系统释放
+        let _ = handle; // 进程退出时由系统释放
         true
     }
 }
@@ -264,7 +235,9 @@ pub fn set_taskbar_visible(hwnd: isize, show: bool) {
         GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, SWP_FRAMECHANGED, WS_EX_APPWINDOW,
         WS_EX_TOOLWINDOW,
     };
-    if hwnd == 0 { return; }
+    if hwnd == 0 {
+        return;
+    }
     unsafe {
         let ex = GetWindowLongPtrW(hwnd as HWND, GWL_EXSTYLE);
         let new = if show {
@@ -274,7 +247,15 @@ pub fn set_taskbar_visible(hwnd: isize, show: bool) {
         };
         if new != ex {
             SetWindowLongPtrW(hwnd as HWND, GWL_EXSTYLE, new);
-            SetWindowPos(hwnd as HWND, std::ptr::null_mut(), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0010 | SWP_FRAMECHANGED);
+            SetWindowPos(
+                hwnd as HWND,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                0x0001 | 0x0002 | 0x0004 | 0x0010 | SWP_FRAMECHANGED,
+            );
         }
     }
 }
