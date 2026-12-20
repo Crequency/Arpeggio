@@ -27,6 +27,7 @@ export struct ItemView {
     favorite: bool,
     pinned: bool,
     is-image: bool,
+    image-thumb: bool,
     is-file: bool,
     is-link: bool,
     has-note: bool,
@@ -283,7 +284,8 @@ export component AppWindow inherits Window {
     in-out property <bool> ctx-is-file: false;
     in-out property <bool> ctx-is-link: false;
     in-out property <bool> ctx-multi: false;
-    property <length> ctx-menu-height: root.ctx-multi ? 40px : 190px + (root.ctx-is-image ? 30px : 0px) + (root.ctx-is-file ? 30px : 0px) + (root.ctx-is-link ? 30px : 0px);
+    in-out property <bool> ctx-pinned: false;
+    property <length> ctx-menu-height: root.ctx-multi ? 40px : 220px + (root.ctx-is-image ? 30px : 0px) + (root.ctx-is-file ? 30px : 0px) + (root.ctx-is-link ? 30px : 0px);
     in-out property <bool> confirm-visible: false;
     in-out property <string> confirm-message: "";
     in-out property <bool> note-visible: false;
@@ -322,6 +324,8 @@ export component AppWindow inherits Window {
 
     // detail overlay
     in-out property <bool> detail-visible: false;
+    in-out property <bool> detail-is-image: false;
+    in-out property <image> detail-image;
     in-out property <string> detail-meta: "";
     in-out property <string> detail-content: "";
 
@@ -506,7 +510,7 @@ export component AppWindow inherits Window {
                                 Text { text: @tr("复制一些内容试试吧"); font-size: 12px; horizontal-alignment: center; color: root.c-muted; }
                             }
                         }
-                        if !root.loading && root.items.length > 0 : ScrollView {
+                        if !root.loading && root.items.length > 0 : main-scroll := ScrollView {
                             width: 100%; height: 100%;
                             changed content-y => {
                                 if root.page == 0 && self.content-height > self.height
@@ -558,10 +562,13 @@ export component AppWindow inherits Window {
                                                     ActionButton { icon: @image-url("icons/trash-2.svg"); clicked => { root.delete-item(item.id); } }
                                                 }
                                             }
-                                            if item.is-image : Rectangle {
+                                            if item.image-thumb : Rectangle {
                                                 height: 90px; horizontal-stretch: 1;
-                                                Rectangle { x: 0; y: 0; width: 140px; height: 90px; border-radius: 4px; background: root.c-elev;
+                                                Rectangle { x: 0; y: 0; width: 140px; height: 90px; border-radius: 4px; background: root.c-elev; clip: true;
                                                     Image { width: 100%; height: 100%; source: item.thumb; }
+                                                    if item.is-file : Rectangle { y: 64px; width: 100%; height: 26px; background: #00000088;
+                                                        Text { text: item.preview; x: 6px; width: parent.width - 12px; height: 100%; vertical-alignment: center; font-size: 10px; color: #ffffff; overflow: elide; }
+                                                    }
                                                 }
                                             }
                                             if !item.is-image && item.has-note : HorizontalLayout {
@@ -976,7 +983,8 @@ export component AppWindow inherits Window {
                         Rectangle {
                             VerticalLayout {
                                 padding: 14px;
-                                Text { text: root.detail-content; font-size: 13px; color: root.c-text; wrap: word-wrap; }
+                                if root.detail-is-image : Image { width: 100%; height: 360px; image-fit: contain; source: root.detail-image; }
+                                if !root.detail-is-image : Text { text: root.detail-content; font-size: 13px; color: root.c-text; wrap: word-wrap; }
                             }
                         }
                     }
@@ -1018,6 +1026,7 @@ export component AppWindow inherits Window {
                         CtxItem { label: @tr("备注"); icon: @image-url("icons/edit-3.svg"); clicked => { root.ctx-action("note"); } }
                         CtxSep { }
                         CtxItem { label: root.ctx-favorite ? @tr("取消收藏") : @tr("收藏"); icon: @image-url("icons/star.svg"); clicked => { root.ctx-action("favorite"); } }
+                        CtxItem { label: root.ctx-pinned ? @tr("取消置顶") : @tr("置顶"); icon: @image-url("icons/pin.svg"); clicked => { root.ctx-action("pin"); } }
                         if root.ctx-is-image : CtxItem { label: @tr("保存图片"); icon: @image-url("icons/download.svg"); clicked => { root.ctx-action("save-image"); } }
                         if root.ctx-is-file : CtxItem { label: @tr("在资源管理器中显示"); icon: @image-url("icons/folder-open.svg"); clicked => { root.ctx-action("reveal"); } }
                         if root.ctx-is-link : CtxItem { label: @tr("在浏览器中打开"); icon: @image-url("icons/external-link.svg"); clicked => { root.ctx-action("open-link"); } }

@@ -122,12 +122,26 @@ fn image_from_rgba(w: u32, h: u32, rgba: &[u8]) -> Image {
     Image::from_rgba8(buf)
 }
 
+fn image_from_png(data: &[u8], max: u32) -> Option<Image> {
+    let img = image::load_from_memory(data).ok()?;
+    let small = img.thumbnail(max, max).to_rgba8();
+    let (w, h) = (small.width(), small.height());
+    if w == 0 || h == 0 { return None; }
+    let raw = small.as_raw().clone();
+    Some(image_from_rgba(w, h, &raw))
+}
+
+fn is_image_file_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    [".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".ico", ".svg"].iter().any(|ext| lower.ends_with(ext))
+}
+
 fn make_thumb(it: &ClipItem, cache: &mut HashMap<i64, (u32, u32, Vec<u8>)>) -> Image {
-    if it.kind != "image" || it.image_path.is_empty() {
-        return Image::default();
-    }
     if let Some((w, h, rgba)) = cache.get(&it.id) {
         return image_from_rgba(*w, *h, rgba);
+    }
+    if it.kind != "image" || it.image_path.is_empty() {
+        return Image::default();
     }
     let img = match image::open(&it.image_path) {
         Ok(img) => img,
@@ -166,18 +180,19 @@ fn make_view(
         it.preview.clone()
     };
     let is_image = it.kind == "image";
+    let has_thumb = is_image || (it.kind == "file" && cache.contains_key(&it.id));
     let row_height = match group_kind {
         "image" => 138.0,
         "text" => 52.0,
         _ => {
-            if is_image {
+            if has_thumb {
                 138.0
             } else {
                 86.0
             }
         }
     };
-    let thumb = if is_image && allow_thumb {
+    let thumb = if has_thumb && allow_thumb {
         make_thumb(it, cache)
     } else {
         Image::default()
@@ -191,6 +206,7 @@ fn make_view(
         favorite: it.favorite,
         pinned: it.pinned,
         is_image,
+        image_thumb: has_thumb,
         is_file: it.kind == "file",
         is_link: it.kind == "link",
         has_note: !it.note.is_empty(),
@@ -244,6 +260,32 @@ fn render_items(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     } else {
         8
     };
+    // 单图片文件：读取解密后的文件路径并生成缩略图（每轮最多 4 个，避免首屏解密放大）
+    if std::env::var("ARPEGGIO_NO_THUMBS").map(|v| v.is_empty()).unwrap_or(true) {
+        let mut file_budget = 4usize;
+        for it in &items_for_views {
+            if file_budget == 0 { break; }
+            if it.kind != "file" || s.thumb_cache.contains_key(&it.id) { continue; }
+            let names: Vec<&str> = it.preview.lines().collect();
+            if names.len() != 1 || !is_image_file_name(names[0]) { continue; }
+            let repo = s.repo.clone();
+            let content = repo.lock().unwrap().get_content(it.id).map(|x| x.1).ok();
+            if let Some(data) = content {
+                if let Ok(text) = String::from_utf8(data) {
+                    if let Some(path) = text.lines().next() {
+                        if let Ok(img) = image::open(path.trim()) {
+                            let small = img.thumbnail(280, 280).to_rgba8();
+                            let (w, h) = (small.width(), small.height());
+                            if w > 0 && h > 0 {
+                                s.thumb_cache.insert(it.id, (w, h, small.as_raw().clone()));
+                                file_budget -= 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     for (idx, it) in items_for_views.iter().enumerate() {
         let cached = s.thumb_cache.contains_key(&it.id);
         let allow = cached || thumb_budget > 0;
@@ -478,6 +520,10 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
             ui.set_settings_tab(tab);
             ui.set_page(PAGE_SETTINGS);
         }
+        Ok("detail-image") => {
+            let id = { st.lock().unwrap().items.iter().find(|i| i.kind == "image").map(|i| i.id).unwrap_or(-1) };
+            if id > 0 { details_for(ui, st, id); }
+        }
         Ok("menu") => {
             let id = { st.lock().unwrap().items.first().map(|i| i.id).unwrap_or(-1) };
             if id > 0 {
@@ -503,6 +549,16 @@ fn toggle_favorite(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
         let s = st.lock().unwrap();
         let repo = s.repo.lock().unwrap();
         let _ = repo.set_favorite(id, !cur);
+    }
+    reload(ui, st);
+}
+
+fn toggle_pin(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
+    let cur = current_item(st, id).map(|i| i.pinned).unwrap_or(false);
+    {
+        let s = st.lock().unwrap();
+        let repo = s.repo.lock().unwrap();
+        let _ = repo.set_pinned(id, !cur);
     }
     reload(ui, st);
 }
@@ -563,6 +619,7 @@ fn open_context_menu(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64, x: f32, y:
     st.lock().unwrap().context_id = id;
     ui.set_ctx_id(id as i32);
     ui.set_ctx_favorite(it.favorite);
+    ui.set_ctx_pinned(it.pinned);
     ui.set_ctx_is_image(it.kind == "image");
     ui.set_ctx_is_file(it.kind == "file");
     ui.set_ctx_is_link(it.kind == "link");
@@ -640,7 +697,14 @@ fn details_for(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
     };
     if kind == "image" {
         ui.set_detail_content(SharedString::from(crate::i18n::image_detail(&lang, content.len())));
+        if let Some(img) = image_from_png(&content, 900) {
+            ui.set_detail_image(img);
+            ui.set_detail_is_image(true);
+        } else {
+            ui.set_detail_is_image(false);
+        }
     } else {
+        ui.set_detail_is_image(false);
         ui.set_detail_content(SharedString::from(
             String::from_utf8_lossy(&content).to_string(),
         ));
@@ -1374,6 +1438,10 @@ pub fn run() -> anyhow::Result<()> {
                     "favorite" => {
                         ui.set_ctx_visible(false);
                         toggle_favorite(&ui, &st, id);
+                    }
+                    "pin" => {
+                        ui.set_ctx_visible(false);
+                        toggle_pin(&ui, &st, id);
                     }
                     "save-image" => {
                         ui.set_ctx_visible(false);

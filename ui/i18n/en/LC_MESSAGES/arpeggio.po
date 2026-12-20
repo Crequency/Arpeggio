@@ -314,3 +314,8 @@ msgstr "{} selected | {} records"
 
 msgid "{} 条记录"
 msgstr "{} records"
+msgid "置顶"
+msgstr "Pin"
+
+msgid "取消置顶"
+msgstr "Unpin"

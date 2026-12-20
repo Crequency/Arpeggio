@@ -314,3 +314,8 @@ msgstr "已选 {} 条 | {} 条记录"
 
 msgid "{} 条记录"
 msgstr "{} 条记录"
+msgid "置顶"
+msgstr "置顶"
+
+msgid "取消置顶"
+msgstr "取消置顶"
