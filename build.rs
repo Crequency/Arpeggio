@@ -9,4 +9,19 @@ fn main() {
     println!("cargo:rerun-if-changed=ui/icons");
     println!("cargo:rerun-if-changed=ui/i18n");
     println!("cargo:rerun-if-changed=ui");
+    println!("cargo:rerun-if-changed=ui/assets/icon.ico");
+    #[cfg(windows)]
+    {
+        let mut res = winresource::WindowsResource::new();
+        res.set_icon("ui/assets/icon.ico");
+        res.set("ProductName", "Arpeggio");
+        res.set("FileDescription", "Arpeggio clipboard manager");
+        res.set("ProductVersion", env!("CARGO_PKG_VERSION"));
+        res.set("FileVersion", env!("CARGO_PKG_VERSION"));
+        res.set("CompanyName", "Crequency");
+        res.set("LegalCopyright", "Apache-2.0");
+        if let Err(e) = res.compile() {
+            println!("cargo:warning=failed to embed Windows icon resource: {e}");
+        }
+    }
 }
