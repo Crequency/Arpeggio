@@ -1,4 +1,5 @@
 use crate::crypto::Cipher;
+use crate::i18n;
 use anyhow::Result;
 use chrono::{DateTime, Local, SecondsFormat, Utc};
 use rusqlite::{params_from_iter, Connection, OptionalExtension};
@@ -406,6 +407,31 @@ pub fn language_label(lang: &str, kind: &str) -> String {
             }
         }
     }
+}
+
+/// 带语言参数的 metaParts；语言只影响展示文案，不影响数据库内容。
+pub fn meta_parts_lang(it: &ClipItem, lang: &str) -> Vec<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if it.kind == "code" {
+        parts.push(language_label(&it.language, "code"));
+    } else {
+        parts.push(i18n::type_label(lang, &it.kind));
+    }
+    if (it.kind == "image" || it.kind == "file") && it.size != 0 {
+        parts.push(format_size(it.size));
+    }
+    if it.kind == "file" && it.char_count != 0 {
+        parts.push(i18n::file_count(lang, it.char_count));
+    } else if it.char_count != 0 && it.kind != "image" {
+        parts.push(i18n::char_count(lang, it.char_count));
+    }
+    let time = parse_time(&it.updated_at).map(|d| {
+        let now: DateTime<Utc> = Utc::now();
+        let secs = now.signed_duration_since(d.with_timezone(&Utc)).num_seconds();
+        i18n::time_ago(lang, secs, &d.format("%Y/%m/%d").to_string())
+    }).unwrap_or_default();
+    if !time.is_empty() { parts.push(time); }
+    parts
 }
 
 /// 复刻前端的 metaParts：类型/语言 · 大小 · 字符数/文件数 · 时间

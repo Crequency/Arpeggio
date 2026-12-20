@@ -4,6 +4,7 @@ mod app;
 mod clipboard;
 mod config;
 mod crypto;
+mod i18n;
 mod hotkey;
 mod platform;
 mod storage;

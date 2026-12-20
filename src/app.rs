@@ -3,7 +3,7 @@ use crate::config::{Paths, Settings};
 use crate::crypto::{load_or_create_key, Cipher};
 use crate::hotkey::{parse_hotkey, spawn_hotkeys, HotkeyService, HotkeySpec};
 use crate::platform;
-use crate::storage::{meta_parts, ClipItem, ListQuery, Repo};
+use crate::storage::{meta_parts_lang, ClipItem, ListQuery, Repo};
 use crate::{AppTray, AppWindow, EmojiRow, ItemView, Palette};
 use serde::Deserialize;
 use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel, Weak};
@@ -149,8 +149,9 @@ fn make_view(
     allow_thumb: bool,
     multi_selected: bool,
     group_kind: &str,
+    lang: &str,
 ) -> ItemView {
-    let parts = meta_parts(it);
+    let parts = meta_parts_lang(it, lang);
     let meta = parts.join(" · ");
     let meta_short = if parts.len() >= 2 {
         format!("{} · {}", parts[parts.len() - 2], parts[parts.len() - 1])
@@ -160,7 +161,7 @@ fn make_view(
     let preview = if !it.note.is_empty() {
         it.note.clone()
     } else if it.preview.is_empty() {
-        "(空)".to_string()
+        crate::i18n::tr(lang, "(空)")
     } else {
         it.preview.clone()
     };
@@ -231,6 +232,7 @@ fn compute_group_kinds(items: &[ClipItem]) -> Vec<&'static str> {
 
 fn render_items(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let mut s = st.lock().unwrap();
+    let lang = s.settings.language.clone();
     let items_for_views = s.items.clone();
     let group_kinds = compute_group_kinds(&items_for_views);
     let mut views = Vec::with_capacity(items_for_views.len());
@@ -255,6 +257,7 @@ fn render_items(ui: &AppWindow, st: &Arc<Mutex<State>>) {
             allow,
             ms,
             group_kinds[idx],
+            &lang,
         ));
     }
     let total = s.total;
@@ -342,6 +345,11 @@ fn load_more(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     s.items.extend(res.items);
     drop(s);
     render_items(ui, st);
+}
+
+fn toast(ui: &AppWindow, st: &Arc<Mutex<State>>, zh: &str) {
+    let lang = { st.lock().unwrap().settings.language.clone() };
+    show_toast(ui, &crate::i18n::tr(&lang, zh));
 }
 
 fn show_toast(ui: &AppWindow, text: &str) {
@@ -504,15 +512,12 @@ fn ask_delete(ui: &AppWindow, st: &Arc<Mutex<State>>, ids: Vec<i64>) {
         .into_iter()
         .filter(|id| current_item(st, *id).map(|i| !i.favorite).unwrap_or(false))
         .collect();
+    let lang = { st.lock().unwrap().settings.language.clone() };
     if ids.is_empty() {
-        show_toast(ui, "已收藏，不能删除。");
+        show_toast(ui, &crate::i18n::tr(&lang, "已收藏，不能删除。"));
         return;
     }
-    let msg = if ids.len() == 1 {
-        "确定要删除这条记录吗？此操作无法恢复。".to_string()
-    } else {
-        format!("确定要删除选中的 {} 条记录吗？此操作无法恢复。", ids.len())
-    };
+    let msg = crate::i18n::delete_confirm(&lang, ids.len());
     {
         let mut s = st.lock().unwrap();
         s.pending_action = "delete".into();
@@ -588,7 +593,7 @@ fn paste_item(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
     // 写剪贴板并抑制自捕获
     let ok = clipboard::write_item(&kind, &content);
     if !ok {
-        show_toast(ui, "写入剪贴板失败");
+        toast(ui, st, "写入剪贴板失败");
         return;
     }
     let _ = hide;
@@ -613,9 +618,9 @@ fn copy_item(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
     match result {
         Ok((kind, content)) => {
             if clipboard::write_item(&kind, &content) {
-                show_toast(ui, "已复制");
+                toast(ui, st, "已复制");
             } else {
-                show_toast(ui, "复制失败");
+                toast(ui, st, "复制失败");
             }
         }
         Err(e) => eprintln!("copy: {e}"),
@@ -623,7 +628,7 @@ fn copy_item(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
 }
 
 fn details_for(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
-    let (kind, content, meta) = {
+    let (kind, content, meta, lang) = {
         let s = st.lock().unwrap();
         let it = s.items.iter().find(|i| i.id == id).cloned();
         let Some(it) = it else {
@@ -631,10 +636,10 @@ fn details_for(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
         };
         let repo = s.repo.lock().unwrap();
         let c = repo.get_content(id).map(|x| x.1).unwrap_or_default();
-        (it.kind.clone(), c, meta_parts(&it).join(" · "))
+        (it.kind.clone(), c, meta_parts_lang(&it, &s.settings.language).join(" · "), s.settings.language.clone())
     };
     if kind == "image" {
-        ui.set_detail_content(SharedString::from(format!("[图片] {} 字节", content.len())));
+        ui.set_detail_content(SharedString::from(crate::i18n::image_detail(&lang, content.len())));
     } else {
         ui.set_detail_content(SharedString::from(
             String::from_utf8_lossy(&content).to_string(),
@@ -792,8 +797,14 @@ fn export_json(ui: &AppWindow, st: &Arc<Mutex<State>>) {
         &file,
         serde_json::to_string_pretty(&arr).unwrap_or_default(),
     ) {
-        Ok(_) => show_toast(ui, &format!("已导出到 {}", file.display())),
-        Err(e) => show_toast(ui, &format!("导出失败: {e}")),
+        Ok(_) => {
+            let lang = { st.lock().unwrap().settings.language.clone() };
+            show_toast(ui, &crate::i18n::export_ok(&lang, &file.display().to_string()));
+        }
+        Err(e) => {
+            let lang = { st.lock().unwrap().settings.language.clone() };
+            show_toast(ui, &crate::i18n::export_err(&lang, &e.to_string()));
+        }
     }
 }
 
@@ -1064,7 +1075,7 @@ fn save_settings_from_ui(ui: &AppWindow, st: &Arc<Mutex<State>>) {
         let svc = register_hotkeys(weak, st);
         st.lock().unwrap().hotkeys = svc;
     }
-    show_toast(ui, "已保存");
+    toast(ui, st, "已保存");
 }
 
 pub fn run() -> anyhow::Result<()> {
@@ -1215,11 +1226,11 @@ pub fn run() -> anyhow::Result<()> {
         ui.on_emoji_picked(move |ch, paste| {
             if let Some(ui) = weak.upgrade() {
                 if !clipboard::write_text(ch.as_str()) {
-                    show_toast(&ui, "复制失败");
+                    toast(&ui, &st, "复制失败");
                     return;
                 }
                 if !paste {
-                    show_toast(&ui, "已复制");
+                    toast(&ui, &st, "已复制");
                     return;
                 }
                 let prev = { st.lock().unwrap().prev_hwnd };
@@ -1260,7 +1271,7 @@ pub fn run() -> anyhow::Result<()> {
                     return;
                 };
                 if parse_hotkey(&mods, &key).is_none() {
-                    show_toast(&ui, "不支持的快捷键");
+                    toast(&ui, &st, "不支持的快捷键");
                     return;
                 }
                 {
@@ -1274,7 +1285,7 @@ pub fn run() -> anyhow::Result<()> {
                 st.lock().unwrap().hotkeys = None; // 先释放旧注册，避免重注册同 id 失败
                 let svc = register_hotkeys(ui.as_weak(), &st);
                 st.lock().unwrap().hotkeys = svc;
-                show_toast(&ui, "热键已更新");
+                toast(&ui, &st, "热键已更新");
             }
         });
     }
@@ -1422,7 +1433,7 @@ pub fn run() -> anyhow::Result<()> {
                             s.multi.clear();
                         }
                         reload(&ui, &st);
-                        show_toast(&ui, "已清空");
+                        toast(&ui, &st, "已清空");
                     }
                     _ => {}
                 }
@@ -1457,7 +1468,7 @@ pub fn run() -> anyhow::Result<()> {
                 }
                 ui.set_note_visible(false);
                 reload(&ui, &st);
-                show_toast(&ui, "备注已保存");
+                toast(&ui, &st, "备注已保存");
             }
         });
     }
@@ -1554,9 +1565,10 @@ pub fn run() -> anyhow::Result<()> {
                         chrono::Local::now().format("%Y%m%d-%H%M%S")
                     );
                     let fp = dir.join(name);
+                    let lang = { st.lock().unwrap().settings.language.clone() };
                     match std::fs::write(&fp, &data) {
-                        Ok(_) => show_toast(&ui, &format!("已保存到 {}", fp.display())),
-                        Err(e) => show_toast(&ui, &format!("保存失败: {e}")),
+                        Ok(_) => show_toast(&ui, &crate::i18n::save_image_ok(&lang, &fp.display().to_string())),
+                        Err(e) => show_toast(&ui, &crate::i18n::save_image_err(&lang, &e.to_string())),
                     }
                 }
             }
@@ -1684,7 +1696,8 @@ pub fn run() -> anyhow::Result<()> {
                     s.pending_action = "clear-history".into();
                     s.pending_delete.clear();
                 }
-                ui.set_confirm_message("确定要清空所有非收藏的历史记录吗？此操作无法恢复。".into());
+                let lang = { st.lock().unwrap().settings.language.clone() };
+                ui.set_confirm_message(crate::i18n::tr(&lang, "确定要清空所有非收藏的历史记录吗？此操作无法恢复。").into());
                 ui.set_confirm_visible(true);
             }
         });
