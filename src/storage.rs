@@ -425,12 +425,18 @@ pub fn meta_parts_lang(it: &ClipItem, lang: &str) -> Vec<String> {
     } else if it.char_count != 0 && it.kind != "image" {
         parts.push(i18n::char_count(lang, it.char_count));
     }
-    let time = parse_time(&it.updated_at).map(|d| {
-        let now: DateTime<Utc> = Utc::now();
-        let secs = now.signed_duration_since(d.with_timezone(&Utc)).num_seconds();
-        i18n::time_ago(lang, secs, &d.format("%Y/%m/%d").to_string())
-    }).unwrap_or_default();
-    if !time.is_empty() { parts.push(time); }
+    let time = parse_time(&it.updated_at)
+        .map(|d| {
+            let now: DateTime<Utc> = Utc::now();
+            let secs = now
+                .signed_duration_since(d.with_timezone(&Utc))
+                .num_seconds();
+            i18n::time_ago(lang, secs, &d.format("%Y/%m/%d").to_string())
+        })
+        .unwrap_or_default();
+    if !time.is_empty() {
+        parts.push(time);
+    }
     parts
 }
 

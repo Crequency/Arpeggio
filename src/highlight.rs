@@ -8,32 +8,127 @@ pub fn to_markup(code: &str, lang: &str, dark: bool) -> String {
         ("#cf222e", "#0a3069", "#6e7781", "#0550ae")
     };
     let lang = lang.to_ascii_lowercase();
-    let hash_comments = matches!(lang.as_str(), "python" | "shell" | "bash" | "ruby" | "yaml" | "toml" | "ini" | "makefile" | "dockerfile");
+    let hash_comments = matches!(
+        lang.as_str(),
+        "python" | "shell" | "bash" | "ruby" | "yaml" | "toml" | "ini" | "makefile" | "dockerfile"
+    );
     let keywords: &[&str] = &[
-        "as","async","await","break","case","catch","class","const","continue","crate","def","default","do","else","enum","export","extends","extern","false","finally","float","fn","for","from","func","function","if","impl","import","in","interface","let","loop","match","mod","move","mut","namespace","new","none","null","package","pass","private","protected","pub","public","raise","ref","return","self","some","static","struct","super","switch","this","throw","trait","true","try","type","unsafe","use","var","void","where","while","with",
+        "as",
+        "async",
+        "await",
+        "break",
+        "case",
+        "catch",
+        "class",
+        "const",
+        "continue",
+        "crate",
+        "def",
+        "default",
+        "do",
+        "else",
+        "enum",
+        "export",
+        "extends",
+        "extern",
+        "false",
+        "finally",
+        "float",
+        "fn",
+        "for",
+        "from",
+        "func",
+        "function",
+        "if",
+        "impl",
+        "import",
+        "in",
+        "interface",
+        "let",
+        "loop",
+        "match",
+        "mod",
+        "move",
+        "mut",
+        "namespace",
+        "new",
+        "none",
+        "null",
+        "package",
+        "pass",
+        "private",
+        "protected",
+        "pub",
+        "public",
+        "raise",
+        "ref",
+        "return",
+        "self",
+        "some",
+        "static",
+        "struct",
+        "super",
+        "switch",
+        "this",
+        "throw",
+        "trait",
+        "true",
+        "try",
+        "type",
+        "unsafe",
+        "use",
+        "var",
+        "void",
+        "where",
+        "while",
+        "with",
     ];
     let mut out = String::with_capacity(code.len() + code.len() / 4);
     let mut i = 0usize;
     let bytes = code.as_bytes();
     while i < bytes.len() {
         let rest = &code[i..];
-        if rest.starts_with("//") || (rest.starts_with('#') && hash_comments) || rest.starts_with("--") && matches!(lang.as_str(), "sql"|"lua"|"haskell") {
+        if rest.starts_with("//")
+            || (rest.starts_with('#') && hash_comments)
+            || rest.starts_with("--") && matches!(lang.as_str(), "sql" | "lua" | "haskell")
+        {
             let end = rest.find('\n').unwrap_or(rest.len());
-            out.push_str(&format!("<font color=\"{com_color}\">{}</font>", esc(&rest[..end])));
+            out.push_str(&format!(
+                "<font color=\"{com_color}\">{}</font>",
+                esc(&rest[..end])
+            ));
             i += end;
             continue;
         }
         if rest.starts_with("/*") {
             let end = rest.find("*/").map(|x| x + 2).unwrap_or(rest.len());
-            out.push_str(&format!("<font color=\"{com_color}\">{}</font>", esc(&rest[..end])));
+            out.push_str(&format!(
+                "<font color=\"{com_color}\">{}</font>",
+                esc(&rest[..end])
+            ));
             i += end;
             continue;
         }
         let c = rest.chars().next().unwrap();
-        if c == '\r' { i += 1; continue; }
-        if c == '\n' { out.push_str("  \n"); i += 1; continue; }
-        if c == ' ' { out.push_str("&nbsp;"); i += 1; continue; }
-        if c == '\t' { out.push_str("&nbsp;&nbsp;&nbsp;&nbsp;"); i += 1; continue; }
+        if c == '\r' {
+            i += 1;
+            continue;
+        }
+        if c == '\n' {
+            out.push_str("  \n");
+            i += 1;
+            continue;
+        }
+        if c == ' ' {
+            out.push_str("&nbsp;");
+            i += 1;
+            continue;
+        }
+        if c == '\t' {
+            out.push_str("&nbsp;&nbsp;&nbsp;&nbsp;");
+            i += 1;
+            continue;
+        }
         if c == '"' || c == '\'' || c == '\x60' {
             let quote = c;
             let mut j = i + c.len_utf8();
@@ -41,12 +136,25 @@ pub fn to_markup(code: &str, lang: &str, dark: bool) -> String {
             while j < bytes.len() {
                 let cc = code[j..].chars().next().unwrap();
                 j += cc.len_utf8();
-                if escaped { escaped = false; continue; }
-                if cc == '\\' { escaped = true; continue; }
-                if cc == quote { break; }
-                if cc == '\n' { break; }
+                if escaped {
+                    escaped = false;
+                    continue;
+                }
+                if cc == '\\' {
+                    escaped = true;
+                    continue;
+                }
+                if cc == quote {
+                    break;
+                }
+                if cc == '\n' {
+                    break;
+                }
             }
-            out.push_str(&format!("<font color=\"{str_color}\">{}</font>", esc(&code[i..j])));
+            out.push_str(&format!(
+                "<font color=\"{str_color}\">{}</font>",
+                esc(&code[i..j])
+            ));
             i = j;
             continue;
         }
@@ -54,9 +162,16 @@ pub fn to_markup(code: &str, lang: &str, dark: bool) -> String {
             let mut j = i + 1;
             while j < bytes.len() {
                 let cc = code[j..].chars().next().unwrap();
-                if cc.is_ascii_alphanumeric() || cc == '_' || cc == '.' { j += cc.len_utf8(); } else { break; }
+                if cc.is_ascii_alphanumeric() || cc == '_' || cc == '.' {
+                    j += cc.len_utf8();
+                } else {
+                    break;
+                }
             }
-            out.push_str(&format!("<font color=\"{num_color}\">{}</font>", esc(&code[i..j])));
+            out.push_str(&format!(
+                "<font color=\"{num_color}\">{}</font>",
+                esc(&code[i..j])
+            ));
             i = j;
             continue;
         }
@@ -64,10 +179,16 @@ pub fn to_markup(code: &str, lang: &str, dark: bool) -> String {
             let mut j = i + c.len_utf8();
             while j < bytes.len() {
                 let cc = code[j..].chars().next().unwrap();
-                if cc.is_ascii_alphanumeric() || cc == '_' { j += cc.len_utf8(); } else { break; }
+                if cc.is_ascii_alphanumeric() || cc == '_' {
+                    j += cc.len_utf8();
+                } else {
+                    break;
+                }
             }
             let ident = &code[i..j];
-            if keywords.contains(&ident.to_ascii_lowercase().as_str()) && ident.chars().all(|x| !x.is_ascii_uppercase()) {
+            if keywords.contains(&ident.to_ascii_lowercase().as_str())
+                && ident.chars().all(|x| !x.is_ascii_uppercase())
+            {
                 out.push_str(&format!("<font color=\"{kw_color}\">{}</font>", esc(ident)));
             } else {
                 out.push_str(&esc(ident));

@@ -1,7 +1,7 @@
 use crate::clipboard;
 use crate::config::{Paths, Settings};
-use crate::highlight;
 use crate::crypto::{load_or_create_key, Cipher};
+use crate::highlight;
 use crate::hotkey::{parse_hotkey, spawn_hotkeys, HotkeyService, HotkeySpec};
 use crate::platform;
 use crate::storage::{meta_parts_lang, ClipItem, ListQuery, Repo};
@@ -133,14 +133,20 @@ fn image_from_png(data: &[u8], max: u32) -> Option<Image> {
     let img = image::load_from_memory(data).ok()?;
     let small = img.thumbnail(max, max).to_rgba8();
     let (w, h) = (small.width(), small.height());
-    if w == 0 || h == 0 { return None; }
+    if w == 0 || h == 0 {
+        return None;
+    }
     let raw = small.as_raw().clone();
     Some(image_from_rgba(w, h, &raw))
 }
 
 fn is_image_file_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    [".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".ico", ".svg"].iter().any(|ext| lower.ends_with(ext))
+    [
+        ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".ico", ".svg",
+    ]
+    .iter()
+    .any(|ext| lower.ends_with(ext))
 }
 
 fn make_thumb(it: &ClipItem, cache: &mut HashMap<i64, (u32, u32, Vec<u8>)>) -> Image {
@@ -268,13 +274,22 @@ fn render_items(ui: &AppWindow, st: &Arc<Mutex<State>>) {
         8
     };
     // 单图片文件：读取解密后的文件路径并生成缩略图（每轮最多 4 个，避免首屏解密放大）
-    if std::env::var("ARPEGGIO_NO_THUMBS").map(|v| v.is_empty()).unwrap_or(true) {
+    if std::env::var("ARPEGGIO_NO_THUMBS")
+        .map(|v| v.is_empty())
+        .unwrap_or(true)
+    {
         let mut file_budget = 4usize;
         for it in &items_for_views {
-            if file_budget == 0 { break; }
-            if it.kind != "file" || s.thumb_cache.contains_key(&it.id) { continue; }
+            if file_budget == 0 {
+                break;
+            }
+            if it.kind != "file" || s.thumb_cache.contains_key(&it.id) {
+                continue;
+            }
             let names: Vec<&str> = it.preview.lines().collect();
-            if names.len() != 1 || !is_image_file_name(names[0]) { continue; }
+            if names.len() != 1 || !is_image_file_name(names[0]) {
+                continue;
+            }
             let repo = s.repo.clone();
             let content = repo.lock().unwrap().get_content(it.id).map(|x| x.1).ok();
             if let Some(data) = content {
@@ -509,10 +524,18 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     WINDOW_VISIBLE.store(true, Ordering::SeqCst);
     match window_pos.as_str() {
         "follow" => platform::position_at_cursor(hwnd),
-        "remember" => if let Some((x, y)) = last_pos { platform::move_window(hwnd, x, y) } else { platform::center_window(hwnd) },
+        "remember" => {
+            if let Some((x, y)) = last_pos {
+                platform::move_window(hwnd, x, y)
+            } else {
+                platform::center_window(hwnd)
+            }
+        }
         _ => platform::center_window(hwnd),
     }
-    if scroll_top { ui.set_main_scroll_y(0.0); }
+    if scroll_top {
+        ui.set_main_scroll_y(0.0);
+    }
     platform::activate_window(hwnd);
     if topmost {
         platform::set_topmost(hwnd, true);
@@ -542,13 +565,20 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
                 .unwrap_or(0);
             ui.set_settings_tab(tab);
             ui.set_page(PAGE_SETTINGS);
-            if std::env::var("ARPEGGIO_CHECK_UPDATE").is_ok() { ui.invoke_check_update(); }
+            if std::env::var("ARPEGGIO_CHECK_UPDATE").is_ok() {
+                ui.invoke_check_update();
+            }
         }
         Ok("detail-code") => {
             let list = {
                 let s = st.lock().unwrap();
                 let repo = s.repo.lock().unwrap();
-                repo.list(&ListQuery { kind: "code".into(), limit: 1, ..Default::default() }).ok()
+                repo.list(&ListQuery {
+                    kind: "code".into(),
+                    limit: 1,
+                    ..Default::default()
+                })
+                .ok()
             };
             if let Some(res) = list {
                 if let Some(first) = res.items.first() {
@@ -559,8 +589,18 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
             }
         }
         Ok("detail-image") => {
-            let id = { st.lock().unwrap().items.iter().find(|i| i.kind == "image").map(|i| i.id).unwrap_or(-1) };
-            if id > 0 { details_for(ui, st, id); }
+            let id = {
+                st.lock()
+                    .unwrap()
+                    .items
+                    .iter()
+                    .find(|i| i.kind == "image")
+                    .map(|i| i.id)
+                    .unwrap_or(-1)
+            };
+            if id > 0 {
+                details_for(ui, st, id);
+            }
         }
         Ok("menu") => {
             let id = { st.lock().unwrap().items.first().map(|i| i.id).unwrap_or(-1) };
@@ -731,11 +771,21 @@ fn details_for(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
         };
         let repo = s.repo.lock().unwrap();
         let c = repo.get_content(id).map(|x| x.1).unwrap_or_default();
-        (it.kind.clone(), c, meta_parts_lang(&it, &s.settings.language).join(" · "), s.settings.language.clone(), it.language.clone(), s.settings.is_dark())
+        (
+            it.kind.clone(),
+            c,
+            meta_parts_lang(&it, &s.settings.language).join(" · "),
+            s.settings.language.clone(),
+            it.language.clone(),
+            s.settings.is_dark(),
+        )
     };
     if kind == "image" {
         ui.set_detail_is_code(false);
-        ui.set_detail_content(SharedString::from(crate::i18n::image_detail(&lang, content.len())));
+        ui.set_detail_content(SharedString::from(crate::i18n::image_detail(
+            &lang,
+            content.len(),
+        )));
         if let Some(img) = image_from_png(&content, 900) {
             ui.set_detail_image(img);
             ui.set_detail_is_image(true);
@@ -840,7 +890,11 @@ fn fill_emoji(ui: &AppWindow, st: &Arc<Mutex<State>>) {
             s.emoji_skin,
         )
     };
-    let cats: Vec<String> = cats.iter().enumerate().map(|(i, c)| crate::i18n::emoji_cat(&lang, i, c)).collect();
+    let cats: Vec<String> = cats
+        .iter()
+        .enumerate()
+        .map(|(i, c)| crate::i18n::emoji_cat(&lang, i, c))
+        .collect();
     let skin = if extended { skin.min(5) } else { 0 };
     let kw = keyword.trim().to_string();
     let mut chars: Vec<String> = entries
@@ -919,7 +973,10 @@ fn export_json(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     ) {
         Ok(_) => {
             let lang = { st.lock().unwrap().settings.language.clone() };
-            show_toast(ui, &crate::i18n::export_ok(&lang, &file.display().to_string()));
+            show_toast(
+                ui,
+                &crate::i18n::export_ok(&lang, &file.display().to_string()),
+            );
         }
         Err(e) => {
             let lang = { st.lock().unwrap().settings.language.clone() };
@@ -929,7 +986,11 @@ fn export_json(ui: &AppWindow, st: &Arc<Mutex<State>>) {
 }
 
 fn lang_code(lang: &str) -> &'static str {
-    match lang { "en" => "en", "zh-TW" => "zh-TW", _ => "zh" }
+    match lang {
+        "en" => "en",
+        "zh-TW" => "zh-TW",
+        _ => "zh",
+    }
 }
 
 fn display_hotkey(mods: &[String], key: &str) -> String {
@@ -984,41 +1045,92 @@ fn normalize_hotkey_text(text: &str) -> Option<String> {
 }
 
 fn export_diagnostics(ui: &AppWindow, st: &Arc<Mutex<State>>) {
-    let (root, lang) = { let s = st.lock().unwrap(); (s.paths.root.clone(), s.settings.language.clone()) };
+    let (root, lang) = {
+        let s = st.lock().unwrap();
+        (s.paths.root.clone(), s.settings.language.clone())
+    };
     match crate::diagnostics::export(&root) {
-        Ok(path) => show_toast(ui, &crate::i18n::diag_ok(&lang, &path.display().to_string())),
+        Ok(path) => show_toast(
+            ui,
+            &crate::i18n::diag_ok(&lang, &path.display().to_string()),
+        ),
         Err(e) => show_toast(ui, &crate::i18n::diag_err(&lang, &e.to_string())),
     }
 }
 
 fn version_gt(latest: &str, current: &str) -> bool {
     fn nums(s: &str) -> Vec<u64> {
-        s.trim_start_matches('v').split('.').map(|p| p.split(|c: char| !c.is_ascii_digit()).next().unwrap_or("").parse().unwrap_or(0)).collect()
+        s.trim_start_matches('v')
+            .split('.')
+            .map(|p| {
+                p.split(|c: char| !c.is_ascii_digit())
+                    .next()
+                    .unwrap_or("")
+                    .parse()
+                    .unwrap_or(0)
+            })
+            .collect()
     }
-    let a = nums(latest); let b = nums(current);
+    let a = nums(latest);
+    let b = nums(current);
     let n = a.len().max(b.len());
-    (0..n).find_map(|i| { let x = a.get(i).copied().unwrap_or(0); let y = b.get(i).copied().unwrap_or(0); if x != y { Some(x > y) } else { None } }).unwrap_or(false)
+    (0..n)
+        .find_map(|i| {
+            let x = a.get(i).copied().unwrap_or(0);
+            let y = b.get(i).copied().unwrap_or(0);
+            if x != y {
+                Some(x > y)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(false)
 }
 
 fn check_latest_release() -> Result<Option<(String, String)>, String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
     let out = std::process::Command::new("curl.exe")
-        .args(["-sS", "-L", "--max-time", "10", "-w", "\n%{http_code}", "-H", "User-Agent: Arpeggio", "-H", "Accept: application/vnd.github+json", "https://api.github.com/repos/Crequency/Arpeggio/releases/latest"])
+        .args([
+            "-sS",
+            "-L",
+            "--max-time",
+            "10",
+            "-w",
+            "\n%{http_code}",
+            "-H",
+            "User-Agent: Arpeggio",
+            "-H",
+            "Accept: application/vnd.github+json",
+            "https://api.github.com/repos/Crequency/Arpeggio/releases/latest",
+        ])
         .creation_flags(CREATE_NO_WINDOW)
-        .output().map_err(|e| e.to_string())?;
-    if !out.status.success() { return Err(format!("curl: {}", String::from_utf8_lossy(&out.stderr))); }
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(format!("curl: {}", String::from_utf8_lossy(&out.stderr)));
+    }
     let text = String::from_utf8_lossy(&out.stdout);
     let mut it = text.trim_end().rsplitn(2, '\n');
     let code = it.next().unwrap_or("").trim();
     let body = it.next().unwrap_or("");
-    if code == "404" { return Ok(None); }
-    if code != "200" { return Err(format!("HTTP {code}")); }
+    if code == "404" {
+        return Ok(None);
+    }
+    if code != "200" {
+        return Err(format!("HTTP {code}"));
+    }
     let v: serde_json::Value = serde_json::from_str(body).map_err(|e| e.to_string())?;
     let tag = v.get("tag_name").and_then(|x| x.as_str()).unwrap_or("");
     let url = v.get("html_url").and_then(|x| x.as_str()).unwrap_or("");
-    if tag.is_empty() { return Ok(None); }
-    if version_gt(tag.trim_start_matches('v'), env!("CARGO_PKG_VERSION")) { Ok(Some((tag.to_string(), url.to_string()))) } else { Ok(None) }
+    if tag.is_empty() {
+        return Ok(None);
+    }
+    if version_gt(tag.trim_start_matches('v'), env!("CARGO_PKG_VERSION")) {
+        Ok(Some((tag.to_string(), url.to_string())))
+    } else {
+        Ok(None)
+    }
 }
 
 fn handle_key(ui: &AppWindow, st: &Arc<Mutex<State>>, key: &str) {
@@ -1218,8 +1330,14 @@ fn save_settings_from_ui(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     }
     apply_theme(ui, dark);
     ui.set_emoji_enabled(emoji_enabled);
-    let new_lang = match f_lang { 1 => "zh-TW", 2 => "en", _ => "zh" };
-    if old.3 != new_lang { let _ = slint::select_bundled_translation(lang_code(new_lang)); }
+    let new_lang = match f_lang {
+        1 => "zh-TW",
+        2 => "en",
+        _ => "zh",
+    };
+    if old.3 != new_lang {
+        let _ = slint::select_bundled_translation(lang_code(new_lang));
+    }
     sync_tray_visible(f_tray);
     if old.2 != f_auto {
         apply_auto_start(f_auto);
@@ -1376,7 +1494,8 @@ pub fn run() -> anyhow::Result<()> {
         });
     }
     {
-        let weak = ui.as_weak(); let st = st.clone();
+        let weak = ui.as_weak();
+        let st = st.clone();
         ui.on_emoji_skin_clicked(move |idx| {
             if let Some(ui) = weak.upgrade() {
                 if (0..=5).contains(&idx) {
@@ -1669,7 +1788,8 @@ pub fn run() -> anyhow::Result<()> {
         });
     }
     {
-        let weak = ui.as_weak(); let st = st.clone();
+        let weak = ui.as_weak();
+        let st = st.clone();
         ui.on_window_drag_start(move || {
             if weak.upgrade().is_some() {
                 let hwnd = platform::our_window();
@@ -1681,7 +1801,8 @@ pub fn run() -> anyhow::Result<()> {
         });
     }
     {
-        let weak = ui.as_weak(); let st = st.clone();
+        let weak = ui.as_weak();
+        let st = st.clone();
         ui.on_window_drag_move(move || {
             if weak.upgrade().is_some() {
                 let info = { st.lock().unwrap().drag_start };
@@ -1694,7 +1815,8 @@ pub fn run() -> anyhow::Result<()> {
         });
     }
     {
-        let weak = ui.as_weak(); let st = st.clone();
+        let weak = ui.as_weak();
+        let st = st.clone();
         ui.on_window_drag_end(move || {
             if weak.upgrade().is_some() {
                 let hwnd = platform::our_window();
@@ -1791,8 +1913,13 @@ pub fn run() -> anyhow::Result<()> {
                     let fp = dir.join(name);
                     let lang = { st.lock().unwrap().settings.language.clone() };
                     match std::fs::write(&fp, &data) {
-                        Ok(_) => show_toast(&ui, &crate::i18n::save_image_ok(&lang, &fp.display().to_string())),
-                        Err(e) => show_toast(&ui, &crate::i18n::save_image_err(&lang, &e.to_string())),
+                        Ok(_) => show_toast(
+                            &ui,
+                            &crate::i18n::save_image_ok(&lang, &fp.display().to_string()),
+                        ),
+                        Err(e) => {
+                            show_toast(&ui, &crate::i18n::save_image_err(&lang, &e.to_string()))
+                        }
                     }
                 }
             }
@@ -1880,46 +2007,58 @@ pub fn run() -> anyhow::Result<()> {
         let weak = ui.as_weak();
         let st = st.clone();
         {
-        let weak = ui.as_weak(); let st = st.clone();
-        ui.on_check_update(move || {
-            if weak.upgrade().is_none() || UPDATE_CHECKING.swap(true, Ordering::SeqCst) { return; }
-            let lang = { st.lock().unwrap().settings.language.clone() };
-            if let Some(ui) = weak.upgrade() {
-                ui.set_update_checking(true);
-                ui.set_update_status(SharedString::default());
-                ui.set_update_has_new(false);
-            }
-            let weak = weak.clone();
-            std::thread::spawn(move || {
-                let result = check_latest_release();
-                let _ = slint::invoke_from_event_loop(move || {
-                    UPDATE_CHECKING.store(false, Ordering::SeqCst);
-                    if let Some(ui) = weak.upgrade() {
-                        ui.set_update_checking(false);
-                        match result {
-                            Ok(Some((tag, url))) => {
-                                ui.set_update_status(crate::i18n::update_available(&lang, &tag).into());
-                                ui.set_update_url(SharedString::from(url));
-                                ui.set_update_has_new(true);
+            let weak = ui.as_weak();
+            let st = st.clone();
+            ui.on_check_update(move || {
+                if weak.upgrade().is_none() || UPDATE_CHECKING.swap(true, Ordering::SeqCst) {
+                    return;
+                }
+                let lang = { st.lock().unwrap().settings.language.clone() };
+                if let Some(ui) = weak.upgrade() {
+                    ui.set_update_checking(true);
+                    ui.set_update_status(SharedString::default());
+                    ui.set_update_has_new(false);
+                }
+                let weak = weak.clone();
+                std::thread::spawn(move || {
+                    let result = check_latest_release();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        UPDATE_CHECKING.store(false, Ordering::SeqCst);
+                        if let Some(ui) = weak.upgrade() {
+                            ui.set_update_checking(false);
+                            match result {
+                                Ok(Some((tag, url))) => {
+                                    ui.set_update_status(
+                                        crate::i18n::update_available(&lang, &tag).into(),
+                                    );
+                                    ui.set_update_url(SharedString::from(url));
+                                    ui.set_update_has_new(true);
+                                }
+                                Ok(None) => ui.set_update_status(
+                                    crate::i18n::update_up_to_date(&lang).into(),
+                                ),
+                                Err(e) => {
+                                    eprintln!("update check: {e}");
+                                    ui.set_update_status(crate::i18n::update_failed(&lang).into());
+                                }
                             }
-                            Ok(None) => ui.set_update_status(crate::i18n::update_up_to_date(&lang).into()),
-                            Err(e) => { eprintln!("update check: {e}"); ui.set_update_status(crate::i18n::update_failed(&lang).into()); }
                         }
-                    }
+                    });
                 });
             });
-        });
-    }
-    {
-        let weak = ui.as_weak();
-        ui.on_open_update(move || {
-            if let Some(ui) = weak.upgrade() {
-                let url = ui.get_update_url().to_string();
-                if !url.is_empty() { let _ = open::that(url); }
-            }
-        });
-    }
-    ui.on_key_action(move |k| {
+        }
+        {
+            let weak = ui.as_weak();
+            ui.on_open_update(move || {
+                if let Some(ui) = weak.upgrade() {
+                    let url = ui.get_update_url().to_string();
+                    if !url.is_empty() {
+                        let _ = open::that(url);
+                    }
+                }
+            });
+        }
+        ui.on_key_action(move |k| {
             if let Some(ui) = weak.upgrade() {
                 handle_key(&ui, &st, k.as_str());
             }
@@ -1961,7 +2100,10 @@ pub fn run() -> anyhow::Result<()> {
                     s.pending_delete.clear();
                 }
                 let lang = { st.lock().unwrap().settings.language.clone() };
-                ui.set_confirm_message(crate::i18n::tr(&lang, "确定要清空所有非收藏的历史记录吗？此操作无法恢复。").into());
+                ui.set_confirm_message(
+                    crate::i18n::tr(&lang, "确定要清空所有非收藏的历史记录吗？此操作无法恢复。")
+                        .into(),
+                );
                 ui.set_confirm_visible(true);
             }
         });

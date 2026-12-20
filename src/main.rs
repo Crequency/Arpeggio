@@ -4,10 +4,10 @@ mod app;
 mod clipboard;
 mod config;
 mod crypto;
-mod i18n;
 mod diagnostics;
 mod highlight;
 mod hotkey;
+mod i18n;
 mod platform;
 mod storage;
 

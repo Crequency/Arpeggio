@@ -188,13 +188,18 @@ pub fn acquire_single_instance(name: &str) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SW_RESTORE};
     let mut wname: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
     let handle = unsafe { CreateMutexW(std::ptr::null(), 0, wname.as_mut_ptr()) };
-    if handle.is_null() { return true; } // 失败时放行，避免因锁问题完全无法启动
+    if handle.is_null() {
+        return true;
+    } // 失败时放行，避免因锁问题完全无法启动
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         let mut class: Vec<u16> = "Window Class\0".encode_utf16().collect();
         let mut title: Vec<u16> = "Arpeggio\0".encode_utf16().collect();
         let hwnd = unsafe { FindWindowW(class.as_mut_ptr(), title.as_mut_ptr()) };
         if !hwnd.is_null() {
-            unsafe { ShowWindow(hwnd, SW_RESTORE); SetForegroundWindow(hwnd); }
+            unsafe {
+                ShowWindow(hwnd, SW_RESTORE);
+                SetForegroundWindow(hwnd);
+            }
         }
         false
     } else {
@@ -204,27 +209,45 @@ pub fn acquire_single_instance(name: &str) -> bool {
 }
 
 pub fn window_origin(hwnd: isize) -> Option<(i32, i32)> {
-    if hwnd == 0 { return None; }
+    if hwnd == 0 {
+        return None;
+    }
     unsafe {
         let mut r: RECT = std::mem::zeroed();
-        if GetWindowRect(hwnd as HWND, &mut r) == 0 { return None; }
+        if GetWindowRect(hwnd as HWND, &mut r) == 0 {
+            return None;
+        }
         Some((r.left, r.top))
     }
 }
 
 pub fn move_window(hwnd: isize, x: i32, y: i32) {
-    if hwnd == 0 { return; }
+    if hwnd == 0 {
+        return;
+    }
     unsafe {
-        SetWindowPos(hwnd as HWND, std::ptr::null_mut(), x, y, 0, 0, 0x0001 | 0x0004 | 0x0010);
+        SetWindowPos(
+            hwnd as HWND,
+            std::ptr::null_mut(),
+            x,
+            y,
+            0,
+            0,
+            0x0001 | 0x0004 | 0x0010,
+        );
     }
 }
 
 /// windowPosition=follow：窗口左上角对齐鼠标位置，并限制在主屏内。
 pub fn position_at_cursor(hwnd: isize) {
-    if hwnd == 0 { return; }
+    if hwnd == 0 {
+        return;
+    }
     unsafe {
         let mut r: RECT = std::mem::zeroed();
-        if GetWindowRect(hwnd as HWND, &mut r) == 0 { return; }
+        if GetWindowRect(hwnd as HWND, &mut r) == 0 {
+            return;
+        }
         let w = r.right - r.left;
         let h = r.bottom - r.top;
         let (mx, my) = get_cursor_pos();

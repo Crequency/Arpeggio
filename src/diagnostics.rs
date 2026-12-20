@@ -17,14 +17,30 @@ pub fn export(root: &Path) -> anyhow::Result<PathBuf> {
     }
     let mut info = String::new();
     info.push_str("=== Arpeggio Diagnostics ===\n");
-    info.push_str(&format!("GeneratedAt : {}\n", Local::now().format("%Y-%m-%d %H:%M:%S %z")));
+    info.push_str(&format!(
+        "GeneratedAt : {}\n",
+        Local::now().format("%Y-%m-%d %H:%M:%S %z")
+    ));
     info.push_str(&format!("AppVersion  : {}\n", env!("CARGO_PKG_VERSION")));
     info.push_str(&format!("Runtime     : rustc (Rust + Slint)\n"));
-    info.push_str(&format!("OS          : {} {}\n", std::env::consts::OS, std::env::consts::ARCH));
-    info.push_str(&format!("CPUs        : {}\n", std::thread::available_parallelism().map(|n| n.get()).unwrap_or(0)));
+    info.push_str(&format!(
+        "OS          : {} {}\n",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    ));
+    info.push_str(&format!(
+        "CPUs        : {}\n",
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(0)
+    ));
     info.push_str(&format!("DataDir     : {}\n", root.display()));
-    if let Ok(exe) = std::env::current_exe() { info.push_str(&format!("Executable  : {}\n", exe.display())); }
-    if let Ok(host) = std::env::var("COMPUTERNAME") { info.push_str(&format!("Hostname    : {}\n", host)); }
+    if let Ok(exe) = std::env::current_exe() {
+        info.push_str(&format!("Executable  : {}\n", exe.display()));
+    }
+    if let Ok(host) = std::env::var("COMPUTERNAME") {
+        info.push_str(&format!("Hostname    : {}\n", host));
+    }
     entries.push(("sysinfo.txt".into(), info.into_bytes()));
 
     let now = Local::now();
@@ -39,13 +55,23 @@ fn crc32(data: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for &b in data {
         crc ^= b as u32;
-        for _ in 0..8 { crc = if crc & 1 != 0 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 }; }
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xEDB8_8320
+            } else {
+                crc >> 1
+            };
+        }
     }
     !crc
 }
 
-fn put16(v: &mut Vec<u8>, x: u16) { v.extend_from_slice(&x.to_le_bytes()); }
-fn put32(v: &mut Vec<u8>, x: u32) { v.extend_from_slice(&x.to_le_bytes()); }
+fn put16(v: &mut Vec<u8>, x: u16) {
+    v.extend_from_slice(&x.to_le_bytes());
+}
+fn put32(v: &mut Vec<u8>, x: u32) {
+    v.extend_from_slice(&x.to_le_bytes());
+}
 
 fn build_zip(entries: &[(String, Vec<u8>)], now: chrono::DateTime<Local>) -> Vec<u8> {
     let (h, m, s) = {
@@ -65,19 +91,35 @@ fn build_zip(entries: &[(String, Vec<u8>)], now: chrono::DateTime<Local>) -> Vec
         let crc = crc32(data);
         let off = zip.len() as u32;
         put32(&mut zip, 0x0403_4b50);
-        put16(&mut zip, 20); put16(&mut zip, 0); put16(&mut zip, 0);
-        put16(&mut zip, time); put16(&mut zip, date);
-        put32(&mut zip, crc); put32(&mut zip, data.len() as u32); put32(&mut zip, data.len() as u32);
-        put16(&mut zip, nb.len() as u16); put16(&mut zip, 0);
+        put16(&mut zip, 20);
+        put16(&mut zip, 0);
+        put16(&mut zip, 0);
+        put16(&mut zip, time);
+        put16(&mut zip, date);
+        put32(&mut zip, crc);
+        put32(&mut zip, data.len() as u32);
+        put32(&mut zip, data.len() as u32);
+        put16(&mut zip, nb.len() as u16);
+        put16(&mut zip, 0);
         zip.extend_from_slice(nb);
         zip.extend_from_slice(data);
 
         put32(&mut central, 0x0201_4b50);
-        put16(&mut central, 20); put16(&mut central, 20); put16(&mut central, 0); put16(&mut central, 0);
-        put16(&mut central, time); put16(&mut central, date);
-        put32(&mut central, crc); put32(&mut central, data.len() as u32); put32(&mut central, data.len() as u32);
-        put16(&mut central, nb.len() as u16); put16(&mut central, 0); put16(&mut central, 0);
-        put16(&mut central, 0); put16(&mut central, 0); put32(&mut central, 0);
+        put16(&mut central, 20);
+        put16(&mut central, 20);
+        put16(&mut central, 0);
+        put16(&mut central, 0);
+        put16(&mut central, time);
+        put16(&mut central, date);
+        put32(&mut central, crc);
+        put32(&mut central, data.len() as u32);
+        put32(&mut central, data.len() as u32);
+        put16(&mut central, nb.len() as u16);
+        put16(&mut central, 0);
+        put16(&mut central, 0);
+        put16(&mut central, 0);
+        put16(&mut central, 0);
+        put32(&mut central, 0);
         put32(&mut central, off);
         central.extend_from_slice(nb);
     }
@@ -85,9 +127,13 @@ fn build_zip(entries: &[(String, Vec<u8>)], now: chrono::DateTime<Local>) -> Vec
     let cd_size = central.len() as u32;
     zip.extend_from_slice(&central);
     put32(&mut zip, 0x0605_4b50);
-    put16(&mut zip, 0); put16(&mut zip, 0);
-    put16(&mut zip, entries.len() as u16); put16(&mut zip, entries.len() as u16);
-    put32(&mut zip, cd_size); put32(&mut zip, cd_off); put16(&mut zip, 0);
+    put16(&mut zip, 0);
+    put16(&mut zip, 0);
+    put16(&mut zip, entries.len() as u16);
+    put16(&mut zip, entries.len() as u16);
+    put32(&mut zip, cd_size);
+    put32(&mut zip, cd_off);
+    put16(&mut zip, 0);
     zip
 }
 
