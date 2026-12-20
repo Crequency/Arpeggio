@@ -1391,6 +1391,7 @@ pub fn run() -> anyhow::Result<()> {
         });
 
     let ui = AppWindow::new().map_err(|e| anyhow::anyhow!("slint new: {e}"))?;
+    ui.set_app_version(SharedString::from(format!("v{} (Rust + Slint)", env!("CARGO_PKG_VERSION"))));
     if std::env::var("ARPEGGIO_SKIP_LANG").is_err() {
         let _ = slint::select_bundled_translation(lang_code(&settings.language));
     }

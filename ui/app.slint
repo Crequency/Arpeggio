@@ -293,6 +293,7 @@ export component AppWindow inherits Window {
     in-out property <bool> update-has-new: false;
     in-out property <bool> update-checking: false;
     in-out property <string> update-url: "";
+    in-out property <string> app-version: "v0.1.2 (Rust + Slint)";
     property <length> ctx-menu-height: root.ctx-multi ? 40px : 220px + (root.ctx-is-image ? 30px : 0px) + (root.ctx-is-file ? 30px : 0px) + (root.ctx-is-link ? 30px : 0px);
     in-out property <bool> confirm-visible: false;
     in-out property <string> confirm-message: "";
@@ -990,7 +991,7 @@ export component AppWindow inherits Window {
                                         Image { width: 64px; height: 64px; source: @image-url("assets/appicon.png"); }
                                         VerticalLayout { spacing: 2px;
                                             Text { text: "Arpeggio"; font-size: 20px; font-weight: 600; color: root.c-text; }
-                                            Text { text: "v0.1.2 (Rust + Slint)"; font-size: 12px; color: root.c-text2; }
+                                            Text { text: root.app-version; font-size: 12px; color: root.c-text2; }
                                         }
                                     }
                                     Text { text: @tr("跨平台剪切板管理工具"); font-size: 13px; color: root.c-text2; }

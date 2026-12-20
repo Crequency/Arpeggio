@@ -51,6 +51,19 @@ jobs:
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
 
+      - name: Sync version from tag
+        if: startsWith(github.ref, 'refs/tags/v*')
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF.Substring(11)
+          $cargo = Get-Content Cargo.toml -Raw
+          $cargo = [regex]::Replace($cargo, '(?m)^version = "[^"]+"', 'version = "' + $version + '"')
+          Set-Content -Path Cargo.toml -Value $cargo -NoNewline
+          $lock = Get-Content Cargo.lock -Raw
+          $lock = [regex]::Replace($lock, '(name = "arpeggio"\r?\nversion = ")[^"]+(")', '${1}' + $version + '${2}')
+          Set-Content -Path Cargo.lock -Value $lock -NoNewline
+          cargo metadata --locked --format-version 1 | Out-Null
+
       - name: Build (Windows x64)
         shell: pwsh
         run: |
