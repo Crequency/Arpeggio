@@ -114,3 +114,10 @@ pub fn emoji_cat(lang: &str, idx: usize, zh: &str) -> String {
     }
     zh.to_string()
 }
+
+pub fn diag_ok(lang: &str, path: &str) -> String {
+    match lang { "en" => format!("Diagnostics exported to {path}"), "zh-TW" => format!("已匯出診斷包到 {path}"), _ => format!("已导出诊断包到 {path}") }
+}
+pub fn diag_err(lang: &str, err: &str) -> String {
+    match lang { "en" => format!("Failed to export diagnostics: {err}"), "zh-TW" => format!("匯出診斷包失敗: {err}"), _ => format!("导出诊断包失败: {err}") }
+}

@@ -319,3 +319,5 @@ msgstr "置頂"
 
 msgid "取消置顶"
 msgstr "取消置頂"
+msgid "导出诊断包"
+msgstr "匯出診斷包"

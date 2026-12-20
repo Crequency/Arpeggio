@@ -319,3 +319,5 @@ msgstr "Pin"
 
 msgid "取消置顶"
 msgstr "Unpin"
+msgid "导出诊断包"
+msgstr "Export diagnostics"

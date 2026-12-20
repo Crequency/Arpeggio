@@ -520,6 +520,9 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     reload(ui, st);
     // 仅开发/截图用：ARPEGGIO_START_PAGE=emoji|settings 可直接打开对应页面
     match std::env::var("ARPEGGIO_START_PAGE").as_deref() {
+        Ok("export-diagnostics") => {
+            export_diagnostics(ui, st);
+        }
         Ok("emoji") => {
             {
                 st.lock().unwrap().page = PAGE_EMOJI;
@@ -978,9 +981,21 @@ fn normalize_hotkey_text(text: &str) -> Option<String> {
     None
 }
 
+fn export_diagnostics(ui: &AppWindow, st: &Arc<Mutex<State>>) {
+    let (root, lang) = { let s = st.lock().unwrap(); (s.paths.root.clone(), s.settings.language.clone()) };
+    match crate::diagnostics::export(&root) {
+        Ok(path) => show_toast(ui, &crate::i18n::diag_ok(&lang, &path.display().to_string())),
+        Err(e) => show_toast(ui, &crate::i18n::diag_err(&lang, &e.to_string())),
+    }
+}
+
 fn handle_key(ui: &AppWindow, st: &Arc<Mutex<State>>, key: &str) {
     if key == "export-json" {
         export_json(ui, st);
+        return;
+    }
+    if key == "export-diagnostics" {
+        export_diagnostics(ui, st);
         return;
     }
     match key {

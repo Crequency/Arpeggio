@@ -5,6 +5,7 @@ mod clipboard;
 mod config;
 mod crypto;
 mod i18n;
+mod diagnostics;
 mod highlight;
 mod hotkey;
 mod platform;
