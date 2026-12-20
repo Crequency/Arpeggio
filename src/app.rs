@@ -1,5 +1,6 @@
 use crate::clipboard;
 use crate::config::{Paths, Settings};
+use crate::highlight;
 use crate::crypto::{load_or_create_key, Cipher};
 use crate::hotkey::{parse_hotkey, spawn_hotkeys, HotkeyService, HotkeySpec};
 use crate::platform;
@@ -520,6 +521,20 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
             ui.set_settings_tab(tab);
             ui.set_page(PAGE_SETTINGS);
         }
+        Ok("detail-code") => {
+            let list = {
+                let s = st.lock().unwrap();
+                let repo = s.repo.lock().unwrap();
+                repo.list(&ListQuery { kind: "code".into(), limit: 1, ..Default::default() }).ok()
+            };
+            if let Some(res) = list {
+                if let Some(first) = res.items.first() {
+                    let id = first.id;
+                    st.lock().unwrap().items = res.items;
+                    details_for(ui, st, id);
+                }
+            }
+        }
         Ok("detail-image") => {
             let id = { st.lock().unwrap().items.iter().find(|i| i.kind == "image").map(|i| i.id).unwrap_or(-1) };
             if id > 0 { details_for(ui, st, id); }
@@ -685,7 +700,7 @@ fn copy_item(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
 }
 
 fn details_for(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
-    let (kind, content, meta, lang) = {
+    let (kind, content, meta, lang, item_lang, dark) = {
         let s = st.lock().unwrap();
         let it = s.items.iter().find(|i| i.id == id).cloned();
         let Some(it) = it else {
@@ -693,9 +708,10 @@ fn details_for(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
         };
         let repo = s.repo.lock().unwrap();
         let c = repo.get_content(id).map(|x| x.1).unwrap_or_default();
-        (it.kind.clone(), c, meta_parts_lang(&it, &s.settings.language).join(" · "), s.settings.language.clone())
+        (it.kind.clone(), c, meta_parts_lang(&it, &s.settings.language).join(" · "), s.settings.language.clone(), it.language.clone(), s.settings.is_dark())
     };
     if kind == "image" {
+        ui.set_detail_is_code(false);
         ui.set_detail_content(SharedString::from(crate::i18n::image_detail(&lang, content.len())));
         if let Some(img) = image_from_png(&content, 900) {
             ui.set_detail_image(img);
@@ -705,9 +721,19 @@ fn details_for(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
         }
     } else {
         ui.set_detail_is_image(false);
-        ui.set_detail_content(SharedString::from(
-            String::from_utf8_lossy(&content).to_string(),
-        ));
+        let text = String::from_utf8_lossy(&content).to_string();
+        ui.set_detail_content(SharedString::from(text.clone()));
+        if kind == "code" {
+            let markup = highlight::to_markup(&text, &item_lang, dark);
+            if let Ok(styled) = slint::StyledText::from_markdown(&markup) {
+                ui.set_detail_styled(styled);
+                ui.set_detail_is_code(true);
+            } else {
+                ui.set_detail_is_code(false);
+            }
+        } else {
+            ui.set_detail_is_code(false);
+        }
     }
     ui.set_detail_meta(meta.into());
     ui.set_detail_visible(true);
@@ -1144,6 +1170,12 @@ fn save_settings_from_ui(ui: &AppWindow, st: &Arc<Mutex<State>>) {
 
 pub fn run() -> anyhow::Result<()> {
     let paths = Paths::resolve();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    use std::hash::{Hash, Hasher};
+    paths.root.hash(&mut h);
+    if !platform::acquire_single_instance(&format!("ArpeggioRust-{:x}", h.finish())) {
+        return Ok(());
+    }
     let settings = Settings::load(&paths.settings);
     let key = load_or_create_key(&paths.key)?;
     let cipher = Cipher::new(&key)?;

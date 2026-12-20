@@ -285,6 +285,8 @@ export component AppWindow inherits Window {
     in-out property <bool> ctx-is-link: false;
     in-out property <bool> ctx-multi: false;
     in-out property <bool> ctx-pinned: false;
+    in-out property <length> main-scroll-y: 0px;
+    in-out property <bool> show-back-top: false;
     property <length> ctx-menu-height: root.ctx-multi ? 40px : 220px + (root.ctx-is-image ? 30px : 0px) + (root.ctx-is-file ? 30px : 0px) + (root.ctx-is-link ? 30px : 0px);
     in-out property <bool> confirm-visible: false;
     in-out property <string> confirm-message: "";
@@ -325,7 +327,9 @@ export component AppWindow inherits Window {
     // detail overlay
     in-out property <bool> detail-visible: false;
     in-out property <bool> detail-is-image: false;
+    in-out property <bool> detail-is-code: false;
     in-out property <image> detail-image;
+    in-out property <styled-text> detail-styled;
     in-out property <string> detail-meta: "";
     in-out property <string> detail-content: "";
 
@@ -510,9 +514,11 @@ export component AppWindow inherits Window {
                                 Text { text: @tr("复制一些内容试试吧"); font-size: 12px; horizontal-alignment: center; color: root.c-muted; }
                             }
                         }
-                        if !root.loading && root.items.length > 0 : main-scroll := ScrollView {
+                        if !root.loading && root.items.length > 0 : ScrollView {
                             width: 100%; height: 100%;
+                            content-y <=> root.main-scroll-y;
                             changed content-y => {
+                                root.show-back-top = self.content-y < -200px;
                                 if root.page == 0 && self.content-height > self.height
                                     && (self.content-height + self.content-y - self.height) < self.content-height / 4 {
                                     root.list-near-end();
@@ -608,6 +614,13 @@ export component AppWindow inherits Window {
                                     }
                                 }
                             }
+                        }
+                        if root.show-back-top : Rectangle {
+                            x: parent.width - 52px; y: parent.height - 52px;
+                            width: 36px; height: 36px; border-radius: 18px;
+                            background: root.c-elev; border-width: 1px; border-color: root.c-border;
+                            Image { x: 10px; y: 10px; width: 16px; height: 16px; source: @image-url("icons/arrow-up.svg"); colorize: root.c-text2; }
+                            TouchArea { clicked => { root.main-scroll-y = 0px; } mouse-cursor: pointer; }
                         }
                     }
 
@@ -984,7 +997,8 @@ export component AppWindow inherits Window {
                             VerticalLayout {
                                 padding: 14px;
                                 if root.detail-is-image : Image { width: 100%; height: 360px; image-fit: contain; source: root.detail-image; }
-                                if !root.detail-is-image : Text { text: root.detail-content; font-size: 13px; color: root.c-text; wrap: word-wrap; }
+                                if !root.detail-is-image && root.detail-is-code : StyledText { text: root.detail-styled; default-color: root.c-text; default-font-family: "Cascadia Mono"; default-font-size: 12px; selectable: true; }
+                                if !root.detail-is-image && !root.detail-is-code : Text { text: root.detail-content; font-size: 13px; color: root.c-text; wrap: word-wrap; }
                             }
                         }
                     }

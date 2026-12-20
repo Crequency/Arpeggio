@@ -179,3 +179,26 @@ pub fn get_cursor_pos() -> (i32, i32) {
     }
     (p.x, p.y)
 }
+
+/// 单实例锁：同一数据目录只允许一个进程。若已存在，尝试把已存在窗口带到前台。
+/// 返回 true 表示当前进程获得所有权，可以继续启动。
+pub fn acquire_single_instance(name: &str) -> bool {
+    use windows_sys::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SW_RESTORE};
+    let mut wname: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    let handle = unsafe { CreateMutexW(std::ptr::null(), 0, wname.as_mut_ptr()) };
+    if handle.is_null() { return true; } // 失败时放行，避免因锁问题完全无法启动
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        let mut class: Vec<u16> = "Window Class\0".encode_utf16().collect();
+        let mut title: Vec<u16> = "Arpeggio\0".encode_utf16().collect();
+        let hwnd = unsafe { FindWindowW(class.as_mut_ptr(), title.as_mut_ptr()) };
+        if !hwnd.is_null() {
+            unsafe { ShowWindow(hwnd, SW_RESTORE); SetForegroundWindow(hwnd); }
+        }
+        false
+    } else {
+        std::mem::forget(handle); // 进程退出时由系统释放
+        true
+    }
+}
