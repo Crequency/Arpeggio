@@ -72,6 +72,8 @@ struct EmojiEntry {
     k: String,
     #[serde(default)]
     c: usize,
+    #[serde(default)]
+    skins: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -97,6 +99,7 @@ pub struct State {
     pub emoji: Vec<EmojiEntry>,
     pub emoji_cats: Vec<String>,
     pub emoji_cat: usize,
+    pub emoji_skin: usize,
     pub list_page: usize,
     pub multi: Vec<i64>,
     pub context_id: i64,
@@ -820,26 +823,32 @@ fn register_hotkeys(ui_weak: Weak<AppWindow>, st: &Arc<Mutex<State>>) -> Option<
 }
 
 fn fill_emoji(ui: &AppWindow, st: &Arc<Mutex<State>>) {
-    let (entries, cats, cat, keyword) = {
+    let (entries, cats, cat, keyword, lang, extended, skin) = {
         let s = st.lock().unwrap();
         (
             s.emoji.clone(),
             s.emoji_cats.clone(),
             s.emoji_cat,
             s.keyword.to_lowercase(),
+            s.settings.language.clone(),
+            s.settings.extended_emoji,
+            s.emoji_skin,
         )
     };
+    let cats: Vec<String> = cats.iter().enumerate().map(|(i, c)| crate::i18n::emoji_cat(&lang, i, c)).collect();
+    let skin = if extended { skin.min(5) } else { 0 };
     let kw = keyword.trim().to_string();
     let mut chars: Vec<String> = entries
         .iter()
         .filter(|e| cat == 0 || e.c == cat)
+        .filter(|e| extended || (e.c != 6 && e.c != 8))
         .filter(|e| {
             kw.is_empty()
                 || e.name.to_lowercase().contains(&kw)
                 || e.k.contains(&kw)
                 || e.ch.contains(&kw)
         })
-        .map(|e| e.ch.clone())
+        .map(|e| e.skins.get(skin).cloned().unwrap_or_else(|| e.ch.clone()))
         .collect();
     let total_emoji = chars.len() as i32;
     let mut rows: Vec<EmojiRow> = Vec::new();
@@ -869,6 +878,7 @@ fn fill_emoji(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let cat_model: Vec<SharedString> = cats.iter().map(|s| s.as_str().into()).collect();
     ui.set_emoji_cats(ModelRc::new(VecModel::from(cat_model)));
     ui.set_emoji_cat(cat as i32);
+    ui.set_emoji_skin(skin as i32);
 }
 
 fn export_json(ui: &AppWindow, st: &Arc<Mutex<State>>) {
@@ -1224,6 +1234,7 @@ pub fn run() -> anyhow::Result<()> {
         emoji: emoji_data.entries,
         emoji_cats: emoji_data.cats,
         emoji_cat: 0,
+        emoji_skin: 0,
         list_page: 1,
         multi: Vec::new(),
         context_id: -1,
@@ -1314,6 +1325,17 @@ pub fn run() -> anyhow::Result<()> {
                 ui.set_search_text(SharedString::default());
                 ui.set_page(PAGE_EMOJI);
                 fill_emoji(&ui, &st);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak(); let st = st.clone();
+        ui.on_emoji_skin_clicked(move |idx| {
+            if let Some(ui) = weak.upgrade() {
+                if (0..=5).contains(&idx) {
+                    st.lock().unwrap().emoji_skin = idx as usize;
+                    fill_emoji(&ui, &st);
+                }
             }
         });
     }

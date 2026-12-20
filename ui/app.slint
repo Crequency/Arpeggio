@@ -271,6 +271,7 @@ export component AppWindow inherits Window {
     in-out property <[EmojiRow]> emoji-rows: [];
     in-out property <[string]> emoji-cats: [];
     in-out property <int> emoji-cat: 0;
+    in-out property <int> emoji-skin: 0;
     in-out property <int> total: 0;
     in-out property <int> selected-id: -1;
     in-out property <int> selected-count: 0;
@@ -357,6 +358,7 @@ export component AppWindow inherits Window {
     callback emoji-clicked();
     callback emoji-picked(string, bool);
     callback emoji-cat-clicked(int);
+    callback emoji-skin-clicked(int);
     callback list-near-end();
     callback hotkey-key(bool, bool, bool, bool, string);
     callback item-clicked(int);
@@ -662,6 +664,14 @@ export component AppWindow inherits Window {
                                         background: root.emoji-cat == idx ? root.c-accent : (cat-ta.has-hover ? root.c-hover : transparent);
                                         cat-label := Text { x: 9px; y: 0; height: 100%; text: c; font-size: 12px; vertical-alignment: center; color: root.emoji-cat == idx ? root.c-accent-fg : root.c-text2; }
                                         cat-ta := TouchArea { clicked => { root.emoji-cat-clicked(idx); } mouse-cursor: pointer; }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    for s[idx] in ["✋", "✋🏻", "✋🏼", "✋🏽", "✋🏾", "✋🏿"] : Rectangle {
+                                        visible: root.setting-extended-emoji;
+                                        width: 25px; height: 26px; border-radius: 4px;
+                                        background: root.emoji-skin == idx ? root.c-accent : (skin-ta.has-hover ? root.c-hover : transparent);
+                                        Text { text: s; x: 0; y: 0; width: parent.width; height: 100%; horizontal-alignment: center; vertical-alignment: center; font-size: 16px; }
+                                        skin-ta := TouchArea { clicked => { root.emoji-skin-clicked(idx); } mouse-cursor: pointer; }
                                     }
                                 }
                             }
