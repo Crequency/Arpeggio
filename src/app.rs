@@ -103,6 +103,8 @@ pub struct State {
     pub note_id: i64,
     pub pending_action: String,
     pub pending_delete: Vec<i64>,
+    pub drag_start: Option<((i32, i32), (i32, i32))>,
+    pub last_window_pos: Option<(i32, i32)>,
 }
 
 fn filter_kind(filter: usize) -> (String, bool) {
@@ -450,6 +452,12 @@ fn fill_settings_ui(ui: &AppWindow, s: &Settings, paths: &Paths) {
 }
 
 fn hide_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
+    {
+        let mut s = st.lock().unwrap();
+        if s.settings.window_position == "remember" {
+            s.last_window_pos = platform::window_origin(platform::our_window());
+        }
+    }
     WINDOW_VISIBLE.store(false, Ordering::SeqCst);
     let _ = ui.hide();
     let mut s = st.lock().unwrap();
@@ -462,7 +470,7 @@ fn hide_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
 
 fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let prev = platform::foreground_hwnd();
-    let (reset_filter, clear_search, scroll_top, topmost) = {
+    let (reset_filter, clear_search, scroll_top, topmost, window_pos, last_pos) = {
         let mut s = st.lock().unwrap();
         s.prev_hwnd = prev;
         if s.settings.reset_filter_on_show {
@@ -480,6 +488,8 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
             s.settings.clear_search_on_show,
             s.settings.scroll_top_on_show,
             s.topmost,
+            s.settings.window_position.clone(),
+            s.last_window_pos,
         )
     };
     ui.set_page(PAGE_MAIN);
@@ -493,7 +503,12 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let _ = ui.window().show();
     let hwnd = platform::our_window();
     WINDOW_VISIBLE.store(true, Ordering::SeqCst);
-    platform::center_window(hwnd);
+    match window_pos.as_str() {
+        "follow" => platform::position_at_cursor(hwnd),
+        "remember" => if let Some((x, y)) = last_pos { platform::move_window(hwnd, x, y) } else { platform::center_window(hwnd) },
+        _ => platform::center_window(hwnd),
+    }
+    if scroll_top { ui.set_main_scroll_y(0.0); }
     platform::activate_window(hwnd);
     if topmost {
         platform::set_topmost(hwnd, true);
@@ -1215,6 +1230,8 @@ pub fn run() -> anyhow::Result<()> {
         note_id: -1,
         pending_action: String::new(),
         pending_delete: Vec::new(),
+        drag_start: None,
+        last_window_pos: None,
     }));
 
     fill_settings_ui(&ui, &settings, &paths);
@@ -1579,6 +1596,44 @@ pub fn run() -> anyhow::Result<()> {
             if let Some(ui) = weak.upgrade() {
                 ui.set_note_visible(false);
                 let _ = &st;
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak(); let st = st.clone();
+        ui.on_window_drag_start(move || {
+            if weak.upgrade().is_some() {
+                let hwnd = platform::our_window();
+                let cur = platform::get_cursor_pos();
+                if let Some(org) = platform::window_origin(hwnd) {
+                    st.lock().unwrap().drag_start = Some((cur, org));
+                }
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak(); let st = st.clone();
+        ui.on_window_drag_move(move || {
+            if weak.upgrade().is_some() {
+                let info = { st.lock().unwrap().drag_start };
+                if let Some(((cx0, cy0), (wx0, wy0))) = info {
+                    let hwnd = platform::our_window();
+                    let (cx, cy) = platform::get_cursor_pos();
+                    platform::move_window(hwnd, wx0 + (cx - cx0), wy0 + (cy - cy0));
+                }
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak(); let st = st.clone();
+        ui.on_window_drag_end(move || {
+            if weak.upgrade().is_some() {
+                let hwnd = platform::our_window();
+                let mut s = st.lock().unwrap();
+                s.drag_start = None;
+                if s.settings.window_position == "remember" {
+                    s.last_window_pos = platform::window_origin(hwnd);
+                }
             }
         });
     }

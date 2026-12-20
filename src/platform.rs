@@ -202,3 +202,36 @@ pub fn acquire_single_instance(name: &str) -> bool {
         true
     }
 }
+
+pub fn window_origin(hwnd: isize) -> Option<(i32, i32)> {
+    if hwnd == 0 { return None; }
+    unsafe {
+        let mut r: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd as HWND, &mut r) == 0 { return None; }
+        Some((r.left, r.top))
+    }
+}
+
+pub fn move_window(hwnd: isize, x: i32, y: i32) {
+    if hwnd == 0 { return; }
+    unsafe {
+        SetWindowPos(hwnd as HWND, std::ptr::null_mut(), x, y, 0, 0, 0x0001 | 0x0004 | 0x0010);
+    }
+}
+
+/// windowPosition=follow：窗口左上角对齐鼠标位置，并限制在主屏内。
+pub fn position_at_cursor(hwnd: isize) {
+    if hwnd == 0 { return; }
+    unsafe {
+        let mut r: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd as HWND, &mut r) == 0 { return; }
+        let w = r.right - r.left;
+        let h = r.bottom - r.top;
+        let (mx, my) = get_cursor_pos();
+        let sw = GetSystemMetrics(0);
+        let sh = GetSystemMetrics(1);
+        let x = mx.clamp(0, (sw - w).max(0));
+        let y = my.clamp(0, (sh - h).max(0));
+        move_window(hwnd, x, y);
+    }
+}

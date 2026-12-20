@@ -382,6 +382,9 @@ export component AppWindow inherits Window {
     callback settings-save();
     callback clear-history();
     callback clear-toast();
+    callback window-drag-start();
+    callback window-drag-move();
+    callback window-drag-end();
 
     public function clear-toast-now() { root.toast = ""; }
     public function focus-search() { search-input.focus(); }
@@ -405,6 +408,15 @@ export component AppWindow inherits Window {
                     height: 54px;
                     background: root.c-bg;
                     Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: root.c-border; }
+                    TouchArea {
+                        pointer-event(ev) => {
+                            if (ev.button == PointerEventButton.left) {
+                                if (ev.kind == PointerEventKind.down) { root.window-drag-start(); }
+                                if (ev.kind == PointerEventKind.move) { root.window-drag-move(); }
+                                if (ev.kind == PointerEventKind.up) { root.window-drag-end(); }
+                            }
+                        }
+                    }
                     HorizontalLayout {
                         padding-left: 12px; padding-right: 12px; padding-top: 10px; padding-bottom: 10px;
                         spacing: 8px;
@@ -476,6 +488,15 @@ export component AppWindow inherits Window {
                     height: 42px;
                     background: root.c-bg;
                     Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: root.c-border; }
+                    TouchArea {
+                        pointer-event(ev) => {
+                            if (ev.button == PointerEventButton.left) {
+                                if (ev.kind == PointerEventKind.down) { root.window-drag-start(); }
+                                if (ev.kind == PointerEventKind.move) { root.window-drag-move(); }
+                                if (ev.kind == PointerEventKind.up) { root.window-drag-end(); }
+                            }
+                        }
+                    }
                     HorizontalLayout {
                         padding-left: 10px; padding-right: 10px; padding-top: 7px; padding-bottom: 7px;
                         spacing: 4px;
