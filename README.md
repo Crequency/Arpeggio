@@ -50,7 +50,7 @@ $env:ARPEGGIO_NO_AUTOHIDE = '1'
 
 ## 已知限制
 
-- 仅 Windows x64；尚无安装器/自动下载更新（只检查并打开 Release 页面）、macOS/Linux 平台层。
+- 仅 Windows x64；CI 生成 NSIS 安装器（本地需 makensis）。尚无自动下载更新（只检查并打开 Release 页面）、macOS/Linux 平台层。
 - 自动粘贴、录制快捷键、拖动等交互需要真实鼠标键盘确认；本仓库不接受用模拟输入做验证。
 
 ## License

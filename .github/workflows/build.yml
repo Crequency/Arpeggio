@@ -67,11 +67,29 @@ jobs:
           Compress-Archive -Path (Join-Path $stage '*') -DestinationPath "Arpeggio_${version}_windows_x64-portable.zip" -Force
           "VERSION=$version" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
 
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          choco install nsis -y --no-progress
+          $nsis = 'C:\Program Files (x86)\NSIS'
+          if (-not (Test-Path (Join-Path $nsis 'makensis.exe'))) { $nsis = 'C:\Program Files\NSIS' }
+          if (-not (Test-Path (Join-Path $nsis 'makensis.exe'))) { throw 'makensis.exe not found' }
+          Add-Content -Path $env:GITHUB_PATH -Value $nsis -Encoding ascii
+          & (Join-Path $nsis 'makensis.exe') /VERSION
+
+      - name: Build installer (NSIS)
+        shell: pwsh
+        run: |
+          Set-Location installer
+          makensis /DAPP_VERSION=$env:VERSION arpeggio.nsi
+
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: arpeggio-windows-x64
-          path: Arpeggio_*_windows_x64-portable.zip
+          path: |
+            Arpeggio_*_windows_x64-portable.zip
+            Arpeggio_*_windows_x64-setup.exe
           if-no-files-found: error
 
       - name: Upload to GitHub Release
@@ -81,4 +99,4 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = $env:GITHUB_REF.Substring(11)
-          gh release upload $tag "Arpeggio_$env:VERSION_windows_x64-portable.zip" --clobber
+          gh release upload $tag "Arpeggio_$env:VERSION_windows_x64-portable.zip" "Arpeggio_$env:VERSION_windows_x64-setup.exe" --clobber

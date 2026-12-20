@@ -45,7 +45,7 @@ Self-test: `& .\target\release\arpeggio.exe --selftest` (decrypts the first 200 
 
 ## Known limitations
 
-- Windows x64 only; no installer / in-app download yet (update check opens the Release page); no macOS/Linux platform layer.
+- Windows x64 only; CI builds an NSIS installer (requires makensis locally). No in-app download yet (update check opens the Release page); no macOS/Linux platform layer.
 - Unknown interactive paths (auto paste, hotkey recording, dragging) still need manual verification; simulated input is not used for validation.
 
 ## License

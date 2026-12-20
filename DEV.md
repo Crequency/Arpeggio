@@ -56,4 +56,13 @@ Old Go/Wails sources (`app.go`, `main.go`, `internal/`, `frontend/`, `wails.json
 
 ## Limitations / next
 
-Windows-only; no installer or download/replace update; no macOS/Linux platform layer.
+Windows-only. CI builds a NSIS installer; no download/replace update; no macOS/Linux platform layer.
+
+## NSIS installer
+
+```powershell
+Set-Location installer
+makensis /DAPP_VERSION=0.1.2 arpeggio.nsi
+```
+
+Output: `..\Arpeggio_0.1.2_windows_x64-setup.exe`. `TEST_MODE` compiles without shortcuts/registry writes; `OUTFILE` overrides the output path.

@@ -9,7 +9,7 @@
 
 ## Rust + Slint 重写
 
-`rust-slint-rewrite` 分支仍在迁移，尚未发布带版本号的 Rust Release。新的 CI 以 tag `v*` 触发：Windows x64 `cargo build --release --locked -j 4`，产物为 `Arpeggio_<version>_windows_x64-portable.zip` 并上传到 GitHub Release。
+`rust-slint-rewrite` 分支仍在迁移，尚未发布带版本号的 Rust Release。新的 CI 以 tag `v*` 触发：Windows x64 `cargo build --release --locked -j 4`，产物为 `Arpeggio_<version>_windows_x64-portable.zip` 与 NSIS 安装器 `Arpeggio_<version>_windows_x64-setup.exe`，两者都上传到 GitHub Release。
 
 保留旧版摘要供追溯：
 
