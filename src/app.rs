@@ -1533,6 +1533,7 @@ fn save_settings_from_ui(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     {
         let s = st.lock().unwrap();
         if let Err(e) = s.settings.save(&path) {
+            crate::logging::error(&format!("save settings: {e}"));
             eprintln!("save settings: {e}");
         }
     }
@@ -1576,11 +1577,14 @@ pub fn run() -> anyhow::Result<()> {
     if !platform::acquire_single_instance(&format!("ArpeggioRust-{:x}", h.finish())) {
         return Ok(());
     }
+    crate::logging::init(&paths.root);
+    crate::logging::info("single_instance_acquired");
     let settings = Settings::load(&paths.settings);
     let key = load_or_create_key(&paths.key)?;
     let cipher = Cipher::new(&key)?;
     let repo = Repo::open(&paths.db, &paths.images, cipher)?;
     let repo = Arc::new(Mutex::new(repo));
+    crate::logging::info("repo_opened");
 
     let emoji_data: EmojiData = serde_json::from_str(include_str!("../ui/emoji-data.json"))
         .unwrap_or(EmojiData {
@@ -1589,6 +1593,7 @@ pub fn run() -> anyhow::Result<()> {
         });
 
     let ui = AppWindow::new().map_err(|e| anyhow::anyhow!("slint new: {e}"))?;
+    crate::logging::info("ui_ready");
     ui.set_app_version(SharedString::from(format!(
         "v{} (Rust + Slint)",
         env!("CARGO_PKG_VERSION")
@@ -2369,6 +2374,7 @@ pub fn run() -> anyhow::Result<()> {
 
     // ---------- system tray ----------
     let tray = AppTray::new().map_err(|e| anyhow::anyhow!("tray: {e}"))?;
+    crate::logging::info("tray_created");
     {
         let weak = ui.as_weak();
         let st2 = st.clone();
@@ -2411,7 +2417,9 @@ pub fn run() -> anyhow::Result<()> {
     // ---------- hotkeys ----------
     let hk = register_hotkeys(ui.as_weak(), &st);
     st.lock().unwrap().hotkeys = hk;
+    crate::logging::info("hotkeys_registered");
 
+    crate::logging::info("clipboard_listener_starting");
     // ---------- clipboard watcher（事件驱动：AddClipboardFormatListener） ----------
     {
         let weak = ui.as_weak();
@@ -2515,6 +2523,7 @@ pub fn run() -> anyhow::Result<()> {
 
     // 使用 run_event_loop_until_quit：隐藏窗口后（托盘常驻语义）事件循环仍然存活。
     slint::run_event_loop_until_quit().map_err(|e| anyhow::anyhow!("slint run: {e}"))?;
+    crate::logging::info("event_loop_exit");
     Ok(())
 }
 

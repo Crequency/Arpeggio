@@ -8,6 +8,7 @@ mod diagnostics;
 mod highlight;
 mod hotkey;
 mod i18n;
+mod logging;
 mod platform;
 mod storage;
 
