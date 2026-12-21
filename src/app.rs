@@ -383,12 +383,19 @@ fn reload(ui: &AppWindow, st: &Arc<Mutex<State>>) {
         }
     };
     let mut s = st.lock().unwrap();
+    let prev_idx = s.items.iter().position(|it| it.id == s.selected_id);
+    let had_selection = s.selected_id > 0;
     s.items = res.items;
     s.total = res.total;
     s.list_page = 1;
     s.multi.clear();
     if !s.items.iter().any(|it| it.id == s.selected_id) {
-        s.selected_id = s.items.first().map(|it| it.id).unwrap_or(-1);
+        // 旧版 refresh：已选中的索引仍有效时保留索引（换到新列表同一位置），越界则 -1。
+        s.selected_id = if had_selection {
+            prev_idx.and_then(|i| s.items.get(i)).map(|it| it.id).unwrap_or(-1)
+        } else {
+            s.items.first().map(|it| it.id).unwrap_or(-1)
+        };
     }
     drop(s);
     render_items(ui, st);
