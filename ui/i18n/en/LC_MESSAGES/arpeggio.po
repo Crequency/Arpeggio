@@ -359,3 +359,12 @@ msgstr "Close panel / exit detail"
 
 msgid "包含运行日志与系统信息，用于排查问题。"
 msgstr "Includes runtime logs and system information for troubleshooting."
+
+msgid "Mica 云母材质"
+msgstr "Mica material"
+
+msgid "Mica 强度"
+msgstr "Mica strength"
+
+msgid "强度："
+msgstr "Strength: "

@@ -9,9 +9,10 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{keybd_event, GetAsyncKeyState, VK_LBUTTON};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, EnumWindows, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
-    GetWindowTextW, GetWindowThreadProcessId, SetForegroundWindow, SetWindowPos, ShowWindow,
-    SW_SHOW,
+    BringWindowToTop, EnumWindows, GetForegroundWindow, GetSystemMetrics, GetWindowLongPtrW,
+    GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_STYLE, SW_SHOW, WS_CAPTION, WS_MAXIMIZEBOX,
+    WS_MINIMIZEBOX, WS_SYSMENU,
 };
 
 pub fn foreground_hwnd() -> isize {
@@ -344,4 +345,220 @@ pub fn lower_current_thread_priority() {
     unsafe {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     }
+}
+
+/// Windows 11 云母（Mica）背景。attribute 38 为 Win11 22H2+ 的 SYSTEMBACKDROP_TYPE，
+/// 旧版本回退到 1029 的 MICA_EFFECT。返回是否成功启用了云母。
+pub fn apply_mica(hwnd: isize, enabled: bool, dark: bool) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    use windows_sys::Win32::Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
+    install_mica_subclass(hwnd as HWND);
+    unsafe {
+        let dark_mode: i32 = if dark { 1 } else { 0 };
+        if MICA_LAST_DARK.swap(dark_mode as i8, std::sync::atomic::Ordering::Relaxed)
+            != dark_mode as i8
+        {
+            let _ = DwmSetWindowAttribute(
+                hwnd as HWND,
+                20, // DWMWA_USE_IMMERSIVE_DARK_MODE
+                &dark_mode as *const i32 as *const std::ffi::c_void,
+                4,
+            );
+        }
+
+        // 一旦首次启用过 Mica，就不再切换 backdrop / frame。
+        // DWM 在运行中重新设置 SYSTEMBACKDROP_TYPE 或重算 frame 后会再次画标题栏。
+        // 关闭时改由不透明 UI 覆盖即可，视觉上等价于关闭。
+        if MICA_FRAME_CLIENT_ONLY.load(std::sync::atomic::Ordering::Relaxed) {
+            return true;
+        }
+
+        let mica: i32 = 4; // DWMSBT_TABBEDWINDOW = Mica Alt（原生 Mica 变体，壁纸层次更明显）
+        let margin = if enabled { -1 } else { 1 };
+        let margins = windows_sys::Win32::UI::Controls::MARGINS {
+            cxLeftWidth: margin,
+            cxRightWidth: margin,
+            cyTopHeight: margin,
+            cyBottomHeight: margin,
+        };
+
+        if !enabled {
+            let none: i32 = 1; // DWMSBT_NONE
+            let _ = DwmSetWindowAttribute(
+                hwnd as HWND,
+                38,
+                &none as *const i32 as *const std::ffi::c_void,
+                4,
+            );
+            let off: i32 = 0;
+            let _ = DwmSetWindowAttribute(
+                hwnd as HWND,
+                1029, // DWMWA_MICA_EFFECT (legacy)
+                &off as *const i32 as *const std::ffi::c_void,
+                4,
+            );
+            return true;
+        }
+
+        let hr = DwmSetWindowAttribute(
+            hwnd as HWND,
+            38,
+            &mica as *const i32 as *const std::ffi::c_void,
+            4,
+        );
+        let ok = if hr == 0 {
+            true
+        } else {
+            let legacy: i32 = 1;
+            DwmSetWindowAttribute(
+                hwnd as HWND,
+                1029,
+                &legacy as *const i32 as *const std::ffi::c_void,
+                4,
+            ) == 0
+        };
+        if !ok {
+            // 旧系统不支持时恢复 1px glass frame，配合 UI 的不透明回退。
+            let fallback = windows_sys::Win32::UI::Controls::MARGINS {
+                cxLeftWidth: 1,
+                cxRightWidth: 1,
+                cyTopHeight: 1,
+                cyBottomHeight: 1,
+            };
+            let _ = DwmExtendFrameIntoClientArea(hwnd as HWND, &fallback);
+        } else {
+            MICA_FRAME_CLIENT_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
+            set_mica_captionless(hwnd as HWND);
+            let _ = DwmExtendFrameIntoClientArea(hwnd as HWND, &margins);
+            refresh_window_frame(hwnd as HWND);
+        }
+        ok
+    }
+}
+
+static MICA_FRAME_CLIENT_ONLY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+static MICA_LAST_DARK: std::sync::atomic::AtomicI8 = std::sync::atomic::AtomicI8::new(-1);
+static MICA_SUBCLASS_INSTALLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// 扩展 DWM 云母到客户区后，系统会按非客户区规则画一套原生右上角 caption buttons。
+/// 返回 0 清掉整个非客户区，只保留 Slint 自绘的标题栏。
+unsafe extern "system" fn mica_nc_subclass(
+    hwnd: HWND,
+    umsg: u32,
+    wparam: usize,
+    lparam: isize,
+    _uidsubclass: usize,
+    _dwrefdata: usize,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    if MICA_FRAME_CLIENT_ONLY.load(std::sync::atomic::Ordering::Relaxed) {
+        if umsg == 0x0083 /* WM_NCCALCSIZE */ && wparam != 0 {
+            return 0;
+        }
+        if umsg == 0x0086
+        /* WM_NCACTIVATE */
+        {
+            // 正确修法：wParam 原样传递（DWM 收到真实 active/inactive 状态），
+            // lParam=-1 告诉 DefWindowProc 只更新状态、不重画非客户区标题栏。
+            let result = windows_sys::Win32::UI::Shell::DefSubclassProc(hwnd, umsg, wparam, -1);
+            // lParam=-1 不重画非客户区；主动刷新一次客户区，让 DWM 应用新的 Mica 状态。
+            windows_sys::Win32::Graphics::Gdi::RedrawWindow(
+                hwnd,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+                0x0001 | 0x0100 | 0x0080,
+            );
+            return result;
+        }
+    }
+    windows_sys::Win32::UI::Shell::DefSubclassProc(hwnd, umsg, wparam, lparam)
+}
+
+fn install_mica_subclass(hwnd: HWND) {
+    if !MICA_SUBCLASS_INSTALLED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        unsafe {
+            windows_sys::Win32::UI::Shell::SetWindowSubclass(
+                hwnd,
+                Some(mica_nc_subclass),
+                0x4D494341,
+                0,
+            );
+        }
+    }
+}
+
+fn refresh_window_frame(hwnd: HWND) {
+    const SWP_NOSIZE_NOMOVE_NOZORDER_NOACTIVATE_FRAMECHANGED: u32 =
+        0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020;
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOSIZE_NOMOVE_NOZORDER_NOACTIVATE_FRAMECHANGED,
+        );
+    }
+}
+
+/// 去掉 WS_CAPTION / WS_SYSMENU 等位，让 DWM 在扩展 glass frame 后不再绘制原生标题栏/caption buttons。
+/// 一旦进入过 Mica，就保持 captionless，避免开关切换时恢复样式与 DWM 扩展 frame 之间出现标题栏。
+fn set_mica_captionless(hwnd: HWND) {
+    unsafe {
+        let cur = GetWindowLongPtrW(hwnd, GWL_STYLE) as isize;
+        let bits = (WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX) as isize;
+        if cur & WS_CAPTION as isize != 0 {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, cur & !bits);
+        }
+    }
+}
+
+/// 读取 Windows 用户当前的 AccentColor（注册表 DWORD 为 0xAABBGGRR）。
+/// 读取失败时退回到 DWM colorization color（ARGB），再失败返回 None（UI 默认 #0078D4）。
+pub fn system_accent_rgb() -> Option<(u8, u8, u8)> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+    let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\DWM\0"
+        .encode_utf16()
+        .collect();
+    let value_name: Vec<u16> = "AccentColor\0".encode_utf16().collect();
+    let mut data: u32 = 0;
+    let mut size: u32 = 4;
+    let mut ty: u32 = 0;
+    let err = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            value_name.as_ptr(),
+            RRF_RT_REG_DWORD,
+            &mut ty,
+            &mut data as *mut u32 as *mut std::ffi::c_void,
+            &mut size,
+        )
+    };
+    if err == 0 && size == 4 {
+        return Some((
+            (data & 0xff) as u8,
+            ((data >> 8) & 0xff) as u8,
+            ((data >> 16) & 0xff) as u8,
+        ));
+    }
+    unsafe {
+        let mut color: u32 = 0;
+        let mut opaque: BOOL = 0;
+        let hr =
+            windows_sys::Win32::Graphics::Dwm::DwmGetColorizationColor(&mut color, &mut opaque);
+        if hr == 0 {
+            return Some((
+                ((color >> 16) & 0xff) as u8,
+                ((color >> 8) & 0xff) as u8,
+                (color & 0xff) as u8,
+            ));
+        }
+    }
+    None
 }

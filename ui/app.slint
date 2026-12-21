@@ -1,18 +1,27 @@
 // Arpeggio — Rust + Slint rewrite
 // 视觉规格沿用早期 Wails 版的 Fluent 2 tokens（色值与布局对齐旧界面）。
-import { ListView, ScrollView } from "std-widgets.slint";
+import { ListView, ScrollView, Slider } from "std-widgets.slint";
 
 export global Palette {
     in-out property <bool> dark: true;
-    in-out property <color> bg: dark ? #202020 : #f3f3f3;
-    in-out property <color> elev: dark ? #2c2c2c : #ffffff;
-    in-out property <color> hover: dark ? #383838 : #f0f0f0;
-    in-out property <color> active: dark ? #404040 : #e5e5e5;
+    in-out property <bool> mica: false;
+    in-out property <bool> window-active: true;
+    in-out property <float> mica-strength: 20;
+    property <bool> mica-on: mica && window-active;
+    property <float> mica-t: mica-on ? mica-strength / 100.0 : 0.0;
+    property <color> bg-solid: dark ? #202020 : #f3f3f3;
+    property <color> elev-solid: dark ? #2c2c2c : #ffffff;
+    property <color> hover-solid: dark ? #383838 : #f0f0f0;
+    property <color> active-solid: dark ? #404040 : #e5e5e5;
+    in-out property <color> bg: mica-on ? bg-solid.with-alpha(max(0.05, 0.50 - 0.50 * mica-t)) : bg-solid;
+    in-out property <color> elev: mica-on ? elev-solid.with-alpha(max(0.05, 0.65 - 0.75 * mica-t)) : elev-solid;
+    in-out property <color> hover: mica-on ? hover-solid.with-alpha(max(0.05, 0.75 - 0.75 * mica-t)) : hover-solid;
+    in-out property <color> active: mica-on ? active-solid.with-alpha(max(0.05, 0.85 - 0.75 * mica-t)) : active-solid;
     in-out property <color> border: dark ? #3d3d3d : #e0e0e0;
     in-out property <color> text: dark ? #ffffff : #1a1a1a;
     in-out property <color> text2: dark ? #c8c8c8 : #5c5c5c;
-    in-out property <color> accent: dark ? #60cdff : #0067c0;
-    in-out property <color> accent-fg: dark ? #202020 : #ffffff;
+    in-out property <color> accent: #0078D4;
+    in-out property <color> accent-fg: #ffffff;
     in-out property <color> danger: dark ? #ff99a4 : #c42b1c;
     in-out property <color> warning: dark ? #fce100 : #9d5d00;
     in-out property <color> muted: dark ? #9a9a9a : #8a8a8a;
@@ -68,7 +77,7 @@ export component AppTray inherits SystemTrayIcon {
 component ToggleSwitch inherits Rectangle {
     in-out property <bool> checked: false;
     width: 40px; height: 20px; border-radius: 10px;
-    background: root.checked ? Palette.accent : (Palette.dark ? #4d4d4d : #c8c8c8);
+    background: root.checked ? Palette.accent : (Palette.dark ? (Palette.mica ? #4d4d4d80 : #4d4d4d) : (Palette.mica ? #c8c8c880 : #c8c8c8));
     border-width: 1px;
     border-color: root.checked ? Palette.accent : (Palette.dark ? #5a5a5a : #bcbcbc);
     animate background, border-color { duration: 130ms; easing: ease-out; }
@@ -286,7 +295,7 @@ export component AppWindow inherits Window {
     width: 694px;
     height: 694px;
     no-frame: true;
-    background: root.dark ? #202020 : #f3f3f3;
+    background: transparent;
     default-font-family: "Segoe UI Variable Text";
     default-font-size: 13px;
 
@@ -358,6 +367,12 @@ export component AppWindow inherits Window {
     in-out property <bool> f-show-taskbar: false;
     in-out property <int> f-language: 0;
     in-out property <int> f-tray-style: 0;
+    in-out property <bool> f-mica: false;
+    in-out property <float> f-mica-strength: 20;
+    // 实际应用成功后的 Mica 状态（系统不支持时为 false，配色回退到不透明）
+    in-out property <bool> mica-active: false;
+    in-out property <bool> window-active: true;
+    property <bool> mica-on: root.mica-active && root.window-active;
     in-out property <int> f-paste-trigger: 1;
     in-out property <int> f-window-pos: 2;
     in-out property <bool> f-scroll-top: true;
@@ -376,19 +391,28 @@ export component AppWindow inherits Window {
     in-out property <string> detail-content: "";
 
     // ---------- colors (Fluent 2 tokens) ----------
-    property <color> c-bg: root.dark ? #202020 : #f3f3f3;
-    property <color> c-elev: root.dark ? #2c2c2c : #ffffff;
-    property <color> c-hover: root.dark ? #383838 : #f0f0f0;
-    property <color> c-active: root.dark ? #404040 : #e5e5e5;
+    property <float> mica-t: root.mica-on ? root.f-mica-strength / 100.0 : 0.0;
+    property <color> c-bg-solid: root.dark ? #202020 : #f3f3f3;
+    property <color> c-elev-solid: root.dark ? #2c2c2c : #ffffff;
+    property <color> c-hover-solid: root.dark ? #383838 : #f0f0f0;
+    property <color> c-active-solid: root.dark ? #404040 : #e5e5e5;
+    property <color> c-sidebar-solid: root.dark ? #1c1c1c : #fafafa;
+    property <color> c-bg: root.mica-on ? root.c-bg-solid.with-alpha(max(0.05, 0.50 - 0.50 * root.mica-t)) : root.c-bg-solid;
+    // 全尺寸容器叠层：mica 开启时透明的结构层，只保留最外层一层 c-bg，避免多层 alpha 叠加遮住云母。
+    property <color> c-bg-clear: root.mica-on ? transparent : root.c-bg;
+    property <color> c-elev: root.mica-on ? root.c-elev-solid.with-alpha(max(0.05, 0.65 - 0.75 * root.mica-t)) : root.c-elev-solid;
+    property <color> c-hover: root.mica-on ? root.c-hover-solid.with-alpha(max(0.05, 0.75 - 0.75 * root.mica-t)) : root.c-hover-solid;
+    property <color> c-active: root.mica-on ? root.c-active-solid.with-alpha(max(0.05, 0.85 - 0.75 * root.mica-t)) : root.c-active-solid;
     property <color> c-border: root.dark ? #3d3d3d : #e0e0e0;
     property <color> c-border-light: root.dark ? #2e2e2e : #ededed;
     property <color> c-text: root.dark ? #ffffff : #1a1a1a;
     property <color> c-text2: root.dark ? #c8c8c8 : #5c5c5c;
     property <color> c-muted: root.dark ? #9a9a9a : #8a8a8a;
-    property <color> c-accent: root.dark ? #60cdff : #0067c0;
-    property <color> c-accent-fg: root.dark ? #202020 : #ffffff;
-    property <color> c-sidebar: root.dark ? #1c1c1c : #fafafa;
-    property <color> c-statusbar: root.dark ? #1c1c1c : #fafafa;
+    in-out property <color> accent-color: #0078D4;
+    property <color> c-accent: root.accent-color;
+    property <color> c-accent-fg: #ffffff;
+    property <color> c-sidebar: root.mica-on ? root.c-sidebar-solid.with-alpha(max(0.05, 0.35 - 0.75 * root.mica-t)) : root.c-sidebar-solid;
+    property <color> c-statusbar: root.mica-on ? root.c-sidebar-solid.with-alpha(max(0.05, 0.35 - 0.75 * root.mica-t)) : root.c-sidebar-solid;
     property <color> c-danger: root.dark ? #ff99a4 : #c42b1c;
     property <color> c-warning: root.dark ? #fce100 : #9d5d00;
 
@@ -445,7 +469,7 @@ export component AppWindow inherits Window {
         Rectangle {
             visible: root.page != 2;
             width: 100%; height: 100%;
-            background: root.c-bg;
+            background: root.c-bg-clear;
 
             VerticalLayout {
                 spacing: 0px;
@@ -453,7 +477,7 @@ export component AppWindow inherits Window {
                 // top bar
                 Rectangle {
                     height: 54px;
-                    background: root.c-bg;
+                    background: root.c-bg-clear;
                     Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: root.c-border; }
                     TouchArea {
                         pointer-event(ev) => {
@@ -532,7 +556,7 @@ export component AppWindow inherits Window {
                 // filter tabs
                 Rectangle {
                     height: 42px;
-                    background: root.c-bg;
+                    background: root.c-bg-clear;
                     Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: root.c-border; }
                     TouchArea {
                         pointer-event(ev) => {
@@ -565,7 +589,7 @@ export component AppWindow inherits Window {
                 // content area
                 Rectangle {
                     vertical-stretch: 1;
-                    background: root.c-bg;
+                    background: root.c-bg-clear;
                     clip: true;
 
                     if root.page == 0 : Rectangle {
@@ -719,7 +743,7 @@ width: 100%; height: 100%;
                             // category chips
                             Rectangle {
                                 height: 38px;
-                                background: root.c-bg;
+                                background: root.c-bg-clear;
                                 Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: root.c-border-light; }
                                 HorizontalLayout {
                                     padding-left: 8px; padding-right: 8px; padding-top: 6px; padding-bottom: 6px;
@@ -798,13 +822,13 @@ width: 100%; height: 100%;
         // ============ SETTINGS VIEW ============
         if root.page == 2 : Rectangle {
             width: 100%; height: 100%;
-            background: root.c-bg;
+            background: root.c-bg-clear;
             VerticalLayout {
                 width: root.width; height: root.height;
                 spacing: 0px;
                 Rectangle {
                     height: 54px;
-                    background: root.c-bg;
+                    background: root.c-bg-clear;
                     Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: root.c-border; }
                     TouchArea {
                         pointer-event(ev) => {
@@ -841,7 +865,7 @@ width: 100%; height: 100%;
                         }
                     }
                     Rectangle {
-                        horizontal-stretch: 1; height: 100%; background: root.c-bg;
+                        horizontal-stretch: 1; height: 100%; background: root.c-bg-clear;
                         ScrollView {
                             width: 100%; height: 100%;
                             VerticalLayout {
@@ -890,6 +914,22 @@ width: 100%; height: 100%;
                                                 Text { text: @tr("菜单栏图标风格"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
                                                 SegOpt { label: @tr("彩色"); active: root.f-tray-style == 0; clicked => { root.f-tray-style = 0; root.settings-save(); } }
                                                 SegOpt { label: @tr("灰色"); active: root.f-tray-style == 1; clicked => { root.f-tray-style = 1; root.settings-save(); } }
+                                            }
+                                            Rectangle { height: 1px; background: root.c-border-light; }
+                                            HorizontalLayout { cross-axis-alignment: center; height: 44px; spacing: 4px;
+                                                Text { text: @tr("Mica 云母材质"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                                ToggleSwitch { checked <=> root.f-mica; toggled => { root.settings-save(); } }
+                                            }
+                                            if root.f-mica : HorizontalLayout { cross-axis-alignment: center; height: 44px; spacing: 8px;
+                                                Text { text: @tr("Mica 强度"); font-size: 13px; color: root.c-text; vertical-alignment: center; }
+                                                Slider {
+                                                    horizontal-stretch: 1;
+                                                    minimum: 0; maximum: 100; step: 5;
+                                                    value <=> root.f-mica-strength;
+                                                    changed(v) => { Palette.mica-strength = v; }
+                                                    released(v) => { root.f-mica-strength = v; Palette.mica-strength = v; root.settings-save(); }
+                                                }
+                                                Text { text: @tr("强度：") + round(root.f-mica-strength) + "%"; font-size: 12px; color: root.c-muted; width: 64px; horizontal-alignment: right; vertical-alignment: center; }
                                             }
                                         }
                                     }

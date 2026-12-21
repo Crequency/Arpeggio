@@ -29,6 +29,10 @@ pub struct Settings {
     pub cmd_q_confirm_window: i64,
     pub emoji_enabled: bool,
     pub extended_emoji: bool,
+    /// Windows 11 Mica 云母材质桌面背景（Windows-only）。
+    pub mica_enabled: bool,
+    /// Mica 透明层强度（0–100，默认 20；越高越透出原生云母，越低背景越实）。
+    pub mica_strength: i64,
 }
 
 impl Default for Settings {
@@ -57,6 +61,8 @@ impl Default for Settings {
             cmd_q_confirm_window: 1500,
             emoji_enabled: true,
             extended_emoji: false,
+            mica_enabled: false,
+            mica_strength: 20,
         }
     }
 }
@@ -75,6 +81,7 @@ impl Settings {
                     if v.cmd_q_confirm_window <= 0 {
                         v.cmd_q_confirm_window = 1500;
                     }
+                    v.mica_strength = v.mica_strength.clamp(0, 100);
                     v
                 }
                 Err(e) => {

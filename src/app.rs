@@ -726,6 +726,17 @@ fn apply_theme(ui: &AppWindow, dark: bool) {
     ui.global::<Palette>().set_dark(dark);
 }
 
+fn apply_mica_visual(ui: &AppWindow, enabled: bool) -> bool {
+    let ok = platform::apply_mica(platform::our_window(), enabled, ui.get_dark());
+    let active = enabled && ok;
+    ui.set_mica_active(active);
+    ui.global::<Palette>().set_mica(active);
+    if enabled && !ok {
+        crate::logging::info("mica unsupported: DwmSetWindowAttribute failed, fallback to opaque");
+    }
+    ok || !enabled
+}
+
 fn fill_settings_ui(ui: &AppWindow, s: &Settings, paths: &Paths) {
     apply_theme(ui, s.is_dark());
     ui.set_setting_dark(s.is_dark());
@@ -750,6 +761,15 @@ fn fill_settings_ui(ui: &AppWindow, s: &Settings, paths: &Paths) {
         _ => 0,
     });
     ui.set_f_tray_style(if s.tray_icon_style == "gray" { 1 } else { 0 });
+    ui.set_f_mica(s.mica_enabled);
+    ui.set_f_mica_strength(s.mica_strength as f32);
+    ui.global::<Palette>()
+        .set_mica_strength(s.mica_strength as f32);
+    if let Some((r, g, b)) = platform::system_accent_rgb() {
+        let accent = slint::Color::from_rgb_u8(r, g, b);
+        ui.set_accent_color(accent);
+        ui.global::<Palette>().set_accent(accent);
+    }
     ui.set_f_paste_trigger(if s.paste_trigger == "single" { 0 } else { 1 });
     ui.set_f_window_pos(match s.window_position.as_str() {
         "follow" => 0,
@@ -840,8 +860,20 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     if scroll_top {
         ui.set_main_scroll_y(0.0);
     }
+    let mica = st.lock().unwrap().settings.mica_enabled;
+    if mica && !ui.get_mica_active() {
+        // 首次启用 Mica 时窗口刚刚已经 show 过一次。先隐藏，在不可见状态完成
+        // captionless 样式切换和 DWM 属性设置，再重新显示，让首次激活的
+        // WM_NCACTIVATE 进来时已有的 lParam=-1 子类处理能正常生效。
+        let _ = ui.window().hide();
+        platform::apply_window_chrome(hwnd);
+        let _ = apply_mica_visual(ui, true);
+        let _ = ui.window().show();
+        ui.window().request_redraw();
+    }
     platform::activate_window(hwnd);
     platform::apply_window_chrome(hwnd);
+    let _ = apply_mica_visual(ui, mica);
     if topmost {
         platform::set_topmost(hwnd, true);
     }
@@ -1860,6 +1892,8 @@ fn save_settings_from_ui(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let f_taskbar = ui.get_f_show_taskbar();
     let f_lang = ui.get_f_language();
     let f_tray_style = ui.get_f_tray_style();
+    let f_mica = ui.get_f_mica();
+    let f_mica_strength = ui.get_f_mica_strength();
     let f_paste = ui.get_f_paste_trigger();
     let f_wpos = ui.get_f_window_pos();
     let f_scroll = ui.get_f_scroll_top();
@@ -1883,6 +1917,8 @@ fn save_settings_from_ui(ui: &AppWindow, st: &Arc<Mutex<State>>) {
             2 => "en".into(),
             _ => "zh".into(),
         };
+        s.settings.mica_enabled = f_mica;
+        s.settings.mica_strength = (f_mica_strength.round() as i64).clamp(0, 100);
         s.settings.tray_icon_style = if f_tray_style == 1 {
             "gray".into()
         } else {
@@ -1912,6 +1948,7 @@ fn save_settings_from_ui(ui: &AppWindow, st: &Arc<Mutex<State>>) {
         }
     }
     apply_theme(ui, dark);
+    let _ = apply_mica_visual(ui, f_mica);
     ui.set_emoji_enabled(emoji_enabled);
     let new_lang = match f_lang {
         1 => "zh-TW",
@@ -2034,6 +2071,29 @@ pub fn run() -> anyhow::Result<()> {
     }
 
     fill_settings_ui(&ui, &settings, &paths);
+    {
+        // DWM 的 active Mica 已由 lParam=-1 的原生路径给出；失焦时兜底用真实前台状态
+        // 把 Slint 的透明层切回不透明，确保 inactive 回退出现。
+        let weak = ui.as_weak();
+        std::thread::spawn(move || {
+            let mut last = true;
+            loop {
+                std::thread::sleep(Duration::from_millis(120));
+                let hwnd = platform::our_window();
+                let active = hwnd != 0 && platform::foreground_hwnd() == hwnd;
+                if active != last {
+                    last = active;
+                    let weak2 = weak.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak2.upgrade() {
+                            ui.set_window_active(active);
+                            ui.global::<Palette>().set_window_active(active);
+                        }
+                    });
+                }
+            }
+        });
+    }
     ui.set_page(PAGE_MAIN);
     ui.set_filter(0);
     ui.set_loading(false);
@@ -2747,6 +2807,8 @@ pub fn run() -> anyhow::Result<()> {
                 let _ = s.settings.save(&s.paths.settings);
                 drop(s);
                 apply_theme(&ui, v);
+                let mica = st.lock().unwrap().settings.mica_enabled;
+                let _ = apply_mica_visual(&ui, mica);
             }
         });
     }

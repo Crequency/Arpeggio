@@ -359,3 +359,12 @@ msgstr "關閉面板 / 退出詳情"
 
 msgid "包含运行日志与系统信息，用于排查问题。"
 msgstr "包含執行日誌與系統資訊，用於排查問題。"
+
+msgid "Mica 云母材质"
+msgstr "Mica 雲母材質"
+
+msgid "Mica 强度"
+msgstr "Mica 強度"
+
+msgid "强度："
+msgstr "強度："
