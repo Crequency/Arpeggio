@@ -5,9 +5,9 @@ use crate::highlight;
 use crate::hotkey::{parse_hotkey, spawn_hotkeys, HotkeyService, HotkeySpec};
 use crate::platform;
 use crate::storage::{meta_parts_lang, ClipItem, ListQuery, Repo};
-use crate::{AppTray, AppWindow, EmojiRow, ItemView, Palette};
+use crate::{AppTray, AppWindow, EmojiRow, ItemGroupView, ItemView, Palette};
 use serde::Deserialize;
-use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel, Weak};
+use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel, Weak};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,6 +19,15 @@ const PAGE_EMOJI: i32 = 1;
 const PAGE_SETTINGS: i32 = 2;
 
 static WINDOW_VISIBLE: AtomicBool = AtomicBool::new(false);
+static DEV_MODE: AtomicBool = AtomicBool::new(false);
+
+pub fn enable_dev_mode() {
+    DEV_MODE.store(true, Ordering::SeqCst);
+}
+
+fn dev_mode() -> bool {
+    DEV_MODE.load(Ordering::SeqCst)
+}
 static DIALOG_OPEN: AtomicBool = AtomicBool::new(false);
 static UPDATE_CHECKING: AtomicBool = AtomicBool::new(false);
 
@@ -211,6 +220,12 @@ fn make_view(
     } else {
         it.preview.clone()
     };
+    // 连续文本/代码的紧凑行组只有固定 52px：把换行压成空格，避免多行预览溢出重叠。
+    let preview = if group_kind == "text" {
+        preview.replace(['\n', '\r'], " ")
+    } else {
+        preview
+    };
     let is_image = it.kind == "image";
     let has_thumb = is_image || (it.kind == "file" && cache.contains_key(&it.id));
     let row_height = match group_kind {
@@ -363,8 +378,79 @@ fn render_items(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     } else {
         0
     };
+    // 首页分组：连续同 kind 的文本/代码、图片分别合并进一个 group card。
+    let mut groups: Vec<ItemGroupView> = Vec::new();
+    let mut gi = 0usize;
+    while gi < views.len() {
+        let gk = group_kinds[gi];
+        let gj = if gk == "single" {
+            gi + 1
+        } else {
+            let mut j = gi + 1;
+            while j < views.len()
+                && group_kinds[j] == gk
+                && items_for_views[j].kind == items_for_views[gi].kind
+            {
+                j += 1;
+            }
+            j
+        };
+        let n = gj - gi;
+        let kind = match gk {
+            "single" => "single",
+            "image" => "images",
+            _ => "texts",
+        };
+        let height = match kind {
+            "texts" => n as f32 * 52.0,
+            "images" => {
+                let rows = (n + 4) / 5;
+                rows as f32 * 142.0 - 4.0
+            }
+            _ => views[gi].row_height,
+        };
+        groups.push(ItemGroupView {
+            kind: kind.into(),
+            height,
+            items: ModelRc::new(VecModel::from(views[gi..gj].to_vec())),
+        });
+        gi = gj;
+    }
+    // 键盘选择滚动所需的几何信息（新分组容器下不再依赖 Slint callback）。
+    let mut geom: HashMap<i64, (f32, f32)> = HashMap::new();
+    let mut gy: f32 = 8.0;
+    for g in &groups {
+        let n = g.items.row_count();
+        match g.kind.as_str() {
+            "texts" => {
+                for k in 0..n {
+                    if let Some(it) = g.items.row_data(k) {
+                        geom.insert(it.id as i64, (gy + k as f32 * 52.0, 52.0));
+                    }
+                }
+                gy += n as f32 * 52.0 + 8.0;
+            }
+            "images" => {
+                for k in 0..n {
+                    if let Some(it) = g.items.row_data(k) {
+                        geom.insert(it.id as i64, (gy + (k / 5) as f32 * 142.0, 138.0));
+                    }
+                }
+                let rows = (n + 4) / 5;
+                gy += rows as f32 * 138.0 + rows.saturating_sub(1) as f32 * 4.0 + 8.0;
+            }
+            _ => {
+                if let Some(it) = g.items.row_data(0) {
+                    geom.insert(it.id as i64, (gy, g.height));
+                }
+                gy += g.height + 8.0;
+            }
+        }
+    }
     drop(s);
+    st.lock().unwrap().item_geom = geom;
     ui.set_items(ModelRc::new(VecModel::from(views)));
+    ui.set_groups(ModelRc::new(VecModel::from(groups)));
     ui.set_total(total.min(i32::MAX as i64) as i32);
     ui.set_selected_id(selected.min(i32::MAX as i64) as i32);
     ui.set_selected_count(selected_count);
@@ -488,6 +574,8 @@ fn fill_settings_ui(ui: &AppWindow, s: &Settings, paths: &Paths) {
     ui.set_setting_dark(s.is_dark());
     ui.set_setting_max_items(s.max_items as i32);
     ui.set_setting_max_days(s.max_days as i32);
+    ui.set_setting_max_items_text(s.max_items.to_string().into());
+    ui.set_setting_max_days_text(s.max_days.to_string().into());
     ui.set_setting_emoji_enabled(s.emoji_enabled);
     ui.set_setting_extended_emoji(s.extended_emoji);
     ui.set_setting_tab_hotkeys(s.tab_hotkeys_enabled);
@@ -517,6 +605,9 @@ fn fill_settings_ui(ui: &AppWindow, s: &Settings, paths: &Paths) {
 }
 
 fn hide_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
+    if dev_mode() {
+        return; // 开发模式：窗口始终保持可见
+    }
     {
         let mut s = st.lock().unwrap();
         if s.settings.window_position == "remember" {
@@ -593,6 +684,7 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
         ui.set_main_scroll_y(0.0);
     }
     platform::activate_window(hwnd);
+    platform::apply_window_chrome(hwnd);
     if topmost {
         platform::set_topmost(hwnd, true);
     }
@@ -665,6 +757,20 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
             }
         }
         _ => {}
+    }
+    // 仅供开发/截图验证：ARPEGGIO_START_FILTER=0..6 可直接打开对应筛选页。
+    if let Ok(v) = std::env::var("ARPEGGIO_START_FILTER") {
+        if let Ok(f) = v.parse::<usize>() {
+            let f = f.min(6);
+            {
+                let mut s = st.lock().unwrap();
+                s.filter = f;
+                s.page = PAGE_MAIN;
+            }
+            ui.set_filter(f as i32);
+            ui.set_page(PAGE_MAIN);
+            reload(ui, st);
+        }
     }
     let _ = scroll_top;
 }
@@ -921,6 +1027,9 @@ fn details_for(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
     ui.set_detail_visible(true);
 }
 fn register_hotkeys(ui_weak: Weak<AppWindow>, st: &Arc<Mutex<State>>) -> Option<HotkeyService> {
+    if dev_mode() {
+        return None; // 开发模式：不 hook 全局热键
+    }
     let (mut specs, enabled_tabs, hotkey) = {
         let s = st.lock().unwrap();
         (
@@ -1535,6 +1644,43 @@ fn close_settings_or_page(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     ui.invoke_focus_search();
 }
 
+fn commit_setting_number(ui: &AppWindow, st: &Arc<Mutex<State>>, which: i32, text: SharedString) {
+    let parsed = text.trim().parse::<i64>().ok().map(|v| v.clamp(0, 100000));
+    let cur = {
+        let s = st.lock().unwrap();
+        if which == 0 {
+            s.settings.max_items
+        } else {
+            s.settings.max_days
+        }
+    };
+    let Some(n) = parsed else {
+        if which == 0 {
+            ui.set_setting_max_items_text(cur.to_string().into());
+        } else {
+            ui.set_setting_max_days_text(cur.to_string().into());
+        }
+        toast(ui, st, "请输入有效的数字（0–100000）");
+        return;
+    };
+    if n == cur {
+        if which == 0 {
+            ui.set_setting_max_items_text(cur.to_string().into());
+        } else {
+            ui.set_setting_max_days_text(cur.to_string().into());
+        }
+        return;
+    }
+    if which == 0 {
+        ui.set_setting_max_items(n as i32);
+    } else {
+        ui.set_setting_max_days(n as i32);
+    }
+    save_settings_from_ui(ui, st);
+    let s = st.lock().unwrap();
+    fill_settings_ui(ui, &s.settings, &s.paths);
+}
+
 fn save_settings_from_ui(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let old = {
         let s = st.lock().unwrap();
@@ -1650,6 +1796,9 @@ pub fn run() -> anyhow::Result<()> {
     }
     crate::logging::init(&paths.root);
     crate::logging::info("single_instance_acquired");
+    if dev_mode() {
+        crate::logging::info("dev_mode=on (no hotkey hook, window always visible, topmost)");
+    }
     let settings = Settings::load(&paths.settings);
     let key = load_or_create_key(&paths.key)?;
     let cipher = Cipher::new(&key)?;
@@ -1663,6 +1812,15 @@ pub fn run() -> anyhow::Result<()> {
             entries: vec![],
         });
 
+    if std::env::var_os("SLINT_BACKEND").is_none() {
+        match slint::BackendSelector::new()
+            .renderer_name("software".into())
+            .select()
+        {
+            Ok(()) => crate::logging::info("renderer=software"),
+            Err(e) => crate::logging::info(&format!("software renderer unavailable: {e}")),
+        }
+    }
     let ui = AppWindow::new().map_err(|e| anyhow::anyhow!("slint new: {e}"))?;
     crate::logging::info("ui_ready");
     ui.set_app_version(SharedString::from(format!(
@@ -1683,7 +1841,7 @@ pub fn run() -> anyhow::Result<()> {
         keyword: String::new(),
         emoji_keyword: String::new(),
         page: PAGE_MAIN,
-        topmost: false,
+        topmost: dev_mode(),
         prev_hwnd: 0,
         hotkeys: None,
         thumb_cache: HashMap::new(),
@@ -2429,6 +2587,15 @@ pub fn run() -> anyhow::Result<()> {
     {
         let weak = ui.as_weak();
         let st = st.clone();
+        ui.on_setting_number_commit(move |which, text| {
+            if let Some(ui) = weak.upgrade() {
+                commit_setting_number(&ui, &st, which, text);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let st = st.clone();
         ui.on_clear_history(move || {
             if let Some(ui) = weak.upgrade() {
                 {
@@ -2499,7 +2666,11 @@ pub fn run() -> anyhow::Result<()> {
     // ---------- hotkeys ----------
     let hk = register_hotkeys(ui.as_weak(), &st);
     st.lock().unwrap().hotkeys = hk;
-    crate::logging::info("hotkeys_registered");
+    crate::logging::info(if dev_mode() {
+        "hotkeys_skipped (dev_mode)"
+    } else {
+        "hotkeys_registered"
+    });
 
     crate::logging::info("clipboard_listener_starting");
     // ---------- clipboard watcher（事件驱动：AddClipboardFormatListener） ----------
@@ -2558,7 +2729,7 @@ pub fn run() -> anyhow::Result<()> {
                 let no_autohide = std::env::var("ARPEGGIO_NO_AUTOHIDE")
                     .map(|v| !v.is_empty())
                     .unwrap_or(false);
-                if topmost || no_autohide || DIALOG_OPEN.load(Ordering::SeqCst) {
+                if topmost || no_autohide || DIALOG_OPEN.load(Ordering::SeqCst) || dev_mode() {
                     away = 0;
                     continue;
                 }
@@ -2591,7 +2762,7 @@ pub fn run() -> anyhow::Result<()> {
 
     // ---------- initial load / show ----------
     reload(&ui, &st);
-    if !settings.silent_start {
+    if !settings.silent_start || dev_mode() {
         let w = ui.as_weak();
         let st2 = st.clone();
         let _ = slint::invoke_from_event_loop(move || {

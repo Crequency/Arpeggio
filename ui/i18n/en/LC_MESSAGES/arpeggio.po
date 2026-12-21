@@ -329,3 +329,33 @@ msgid "正在检查…"
 msgstr "Checking…"
 msgid "下载"
 msgstr "Download"
+
+msgid "修饰键（Ctrl / Shift / Alt / Cmd）+ 任意键"
+msgstr "Modifier (Ctrl / Shift / Alt / Cmd) + any key"
+
+msgid "在面板内或全局按下，可快速切换到对应分类（即使应用未聚焦也生效）。"
+msgstr "Press in-panel or globally to jump to the corresponding category (works even when unfocused)."
+
+msgid "仅在面板获得焦点时生效，不会与其它软件的全局快捷键冲突。"
+msgstr "Active only when the panel is focused. They never conflict with global hotkeys from other apps."
+
+msgid "上下选择"
+msgstr "Move selection"
+
+msgid "预览 / 查看详情"
+msgstr "Preview / view detail"
+
+msgid "专属操作（图片：保存 / 文件：在文件夹中显示 / 链接：浏览器打开）"
+msgstr "Primary action (image: save / file: reveal in folder / link: open in browser)"
+
+msgid "粘贴选中项"
+msgstr "Paste selected"
+
+msgid "删除选中项"
+msgstr "Delete selected"
+
+msgid "关闭面板 / 退出详情"
+msgstr "Close panel / exit detail"
+
+msgid "包含运行日志与系统信息，用于排查问题。"
+msgstr "Includes runtime logs and system information for troubleshooting."

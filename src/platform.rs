@@ -112,7 +112,9 @@ pub fn set_topmost(hwnd: isize, on: bool) -> bool {
     } else {
         (-2isize) as HWND
     };
-    unsafe { SetWindowPos(hwnd as HWND, after, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004) != 0 }
+    // SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE。旧 flags 误带 SWP_NOZORDER，
+    // 会导致 after=HWND_TOPMOST 被忽略，置顶/取消置顶都无效。
+    unsafe { SetWindowPos(hwnd as HWND, after, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010) != 0 }
 }
 
 /// 把窗口移动到主屏工作区中央（等价于 windowPosition=center）。
@@ -303,4 +305,28 @@ pub fn save_file_dialog(
     Some(std::path::PathBuf::from(String::from_utf16_lossy(
         &buf[..len],
     )))
+}
+
+/// Windows 11 无边框窗口：DWM 圆角 + 1px glass frame 让系统绘制窗口阴影。
+pub fn apply_window_chrome(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        let corner: i32 = 2; // DWMWCP_ROUND
+        let _ = windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
+            hwnd as HWND,
+            33, // DWMWA_WINDOW_CORNER_PREFERENCE
+            &corner as *const i32 as *const std::ffi::c_void,
+            4,
+        );
+        let margins = windows_sys::Win32::UI::Controls::MARGINS {
+            cxLeftWidth: 1,
+            cxRightWidth: 1,
+            cyTopHeight: 1,
+            cyBottomHeight: 1,
+        };
+        let _ =
+            windows_sys::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea(hwnd as HWND, &margins);
+    }
 }

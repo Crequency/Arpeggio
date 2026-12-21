@@ -74,5 +74,12 @@ fn main() -> anyhow::Result<()> {
     if std::env::args().any(|a| a == "--selftest") {
         return selftest();
     }
+    let dev = std::env::args().any(|a| a == "--dev" || a == "-d")
+        || std::env::var("ARPEGGIO_DEV_MODE")
+            .map(|v| !v.is_empty() && v != "0")
+            .unwrap_or(false);
+    if dev {
+        app::enable_dev_mode();
+    }
     app::run()
 }

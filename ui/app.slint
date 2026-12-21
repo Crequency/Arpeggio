@@ -18,6 +18,7 @@ export global Palette {
     in-out property <color> muted: dark ? #9a9a9a : #8a8a8a;
 }
 
+
 export struct ItemView {
     id: int,
     kind: string,
@@ -39,9 +40,15 @@ export struct ItemView {
     enter-delay: int,
 }
 
+
+export struct ItemGroupView {
+    kind: string,
+    height: length,
+    items: [ItemView],
+}
 export component AppTray inherits SystemTrayIcon {
     in-out property <bool> gray: false;
-    icon: root.gray ? @image-url("assets/appicon-gray.png") : @image-url("assets/appicon.png");
+    icon: root.gray ? @image-url("assets/tray-gray.png") : @image-url("assets/tray-color.png");
     tooltip: @tr("Arpeggio · 剪切板管理");
     clicked => { root.show-requested(); }
     callback show-requested();
@@ -57,15 +64,31 @@ export component AppTray inherits SystemTrayIcon {
 
 component ToggleSwitch inherits Rectangle {
     in-out property <bool> checked: false;
-    width: 44px; height: 22px; border-radius: 11px;
-    background: root.checked ? Palette.accent : (Palette.dark ? #555555 : #c8c8c8);
+    width: 40px; height: 20px; border-radius: 10px;
+    background: root.checked ? Palette.accent : (Palette.dark ? #4d4d4d : #c8c8c8);
+    border-width: 1px;
+    border-color: root.checked ? Palette.accent : (Palette.dark ? #5a5a5a : #bcbcbc);
+    animate background, border-color { duration: 130ms; easing: ease-out; }
     callback toggled();
     Rectangle {
-        width: 16px; height: 16px; border-radius: 8px; y: 3px;
-        x: root.checked ? parent.width - 19px : 3px;
+        width: 12px; height: 12px; border-radius: 6px; y: 4px;
+        x: root.checked ? 24px : 4px;
         background: root.checked ? Palette.accent-fg : #ffffff;
+        animate x, background { duration: 130ms; easing: ease-out; }
     }
     TouchArea { clicked => { root.checked = !root.checked; root.toggled(); } mouse-cursor: pointer; }
+}
+
+component Kbd inherits Rectangle {
+    in property <string> label;
+    height: 24px;
+    width: max(24px, kbd-label.preferred-width + 16px);
+    border-radius: 4px; border-width: 1px; border-color: Palette.border; background: Palette.bg;
+    Rectangle { x: 1px; width: parent.width - 2px; y: parent.height - 2px; height: 1px; background: Palette.border; }
+    kbd-label := Text {
+        text: root.label; font-family: "Cascadia Mono"; font-size: 11px; font-weight: 600;
+        color: Palette.text; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+    }
 }
 
 component SegOpt inherits Rectangle {
@@ -165,7 +188,7 @@ component GroupImageCard inherits Rectangle {
         mouse-cursor: pointer;
     }
     Rectangle { y: 0; width: 100%; height: 108px; background: Palette.bg; clip: true;
-        Image { width: 100%; height: 100%; source: root.item.thumb; }
+        Image { width: 100%; height: 100%; image-rendering: smooth; source: root.item.thumb; }
     }
     Text { y: 111px; x: 6px; width: parent.width - 12px; text: root.item.meta-short; font-size: 10px; color: Palette.muted; overflow: elide; }
     if root.selected || root.multi || ta.has-hover : HorizontalLayout {
@@ -203,7 +226,7 @@ component GroupTextRow inherits Rectangle {
         double-clicked => { root.double-clicked(); }
         mouse-cursor: pointer;
     }
-    Text { x: 12px; y: 6px; width: parent.width - 100px; text: root.item.has-note ? "✎ " + root.item.preview : root.item.preview; font-size: 13px; color: Palette.text; overflow: elide; }
+    Text { x: 12px; y: 6px; width: parent.width - 100px; text: root.item.has-note ? "✎ " + root.item.preview : root.item.preview; font-size: 13px; color: Palette.text; overflow: elide; wrap: no-wrap; max-lines: 1; }
     Text { x: 12px; y: 28px; text: root.item.meta; font-size: 10px; color: Palette.muted; overflow: elide; }
     if root.selected || root.multi || ta.has-hover : HorizontalLayout {
         x: parent.width - 86px; y: 13px; spacing: 0px;
@@ -271,6 +294,7 @@ export component AppWindow inherits Window {
     in-out property <string> search-text: "";
     in-out property <bool> search-focused: false;
     in-out property <[ItemView]> items: [];
+    in-out property <[ItemGroupView]> groups: [];
     in-out property <[EmojiRow]> emoji-rows: [];
     in-out property <[string]> emoji-cats: [];
     in-out property <int> emoji-cat: 0;
@@ -315,6 +339,8 @@ export component AppWindow inherits Window {
     in-out property <bool> setting-dark: true;
     in-out property <int> setting-max-items: 1000;
     in-out property <int> setting-max-days: 30;
+    in-out property <string> setting-max-items-text: "1000";
+    in-out property <string> setting-max-days-text: "30";
     in-out property <bool> setting-emoji-enabled: true;
     in-out property <bool> setting-extended-emoji: false;
     in-out property <bool> setting-tab-hotkeys: true;
@@ -394,6 +420,7 @@ export component AppWindow inherits Window {
     callback key-action(string);
     callback toggle-theme();
     callback settings-save();
+    callback setting-number-commit(int, string);
     callback clear-history();
     callback clear-toast();
     callback window-drag-start();
@@ -427,11 +454,9 @@ export component AppWindow inherits Window {
                     Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: root.c-border; }
                     TouchArea {
                         pointer-event(ev) => {
-                            if (ev.button == PointerEventButton.left) {
-                                if (ev.kind == PointerEventKind.down) { root.window-drag-start(); }
-                                if (ev.kind == PointerEventKind.move) { root.window-drag-move(); }
-                                if (ev.kind == PointerEventKind.up) { root.window-drag-end(); }
-                            }
+                            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) { root.window-drag-start(); }
+                            if (ev.kind == PointerEventKind.move) { root.window-drag-move(); }
+                            if (ev.kind == PointerEventKind.up) { root.window-drag-end(); }
                         }
                     }
                     HorizontalLayout {
@@ -508,11 +533,9 @@ export component AppWindow inherits Window {
                     Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: root.c-border; }
                     TouchArea {
                         pointer-event(ev) => {
-                            if (ev.button == PointerEventButton.left) {
-                                if (ev.kind == PointerEventKind.down) { root.window-drag-start(); }
-                                if (ev.kind == PointerEventKind.move) { root.window-drag-move(); }
-                                if (ev.kind == PointerEventKind.up) { root.window-drag-end(); }
-                            }
+                            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) { root.window-drag-start(); }
+                            if (ev.kind == PointerEventKind.move) { root.window-drag-move(); }
+                            if (ev.kind == PointerEventKind.up) { root.window-drag-end(); }
                         }
                     }
                     HorizontalLayout {
@@ -567,19 +590,21 @@ export component AppWindow inherits Window {
                             FlexboxLayout {
                                 width: root.width; alignment: start;
                                 padding-left: 8px; padding-right: 8px; padding-top: 8px; padding-bottom: 8px;
-                                spacing-horizontal: 8px; spacing-vertical: 4px;
-                                for item in root.items : Rectangle {
-                                    width: item.group-kind == "image" ? 108px : root.width - 16px;
-                                    height: item.group-kind == "image" ? 138px : (item.group-kind == "text" ? 52px : item.row-height);
+                                spacing-horizontal: 8px; spacing-vertical: 8px;
+                                for group in root.groups : Rectangle {
+                                    width: root.width - 16px;
+                                    height: group.height;
                                     background: transparent;
-                                    opacity: item.enter-anim ? 0 : 1;
-                                    animate opacity { duration: 180ms; easing: ease-out; delay: item.enter-delay * 1ms; }
-                                    init => { if (item.enter-anim) { self.opacity = 1; } }
-                                    changed y => { root.item-layout(item.id, self.y, self.height); }
-                                    changed height => { root.item-layout(item.id, self.y, self.height); }
-                                    if item.group-kind == "single" : Rectangle {
+                                    opacity: group.items[0].enter-anim ? 0 : 1;
+                                    animate opacity { duration: 180ms; easing: ease-out; delay: group.items[0].enter-delay * 1ms; }
+                                    init => { if (group.items[0].enter-anim) { self.opacity = 1; } }
+
+                                    if group.kind == "single" : Rectangle {
                                         width: 100%; height: 100%;
-                                        background: item.id == root.selected-id ? root.c-active : (item.multi-selected ? root.c-hover : (row-ta.has-hover ? root.c-hover : transparent));
+                                        for item in group.items : Rectangle {
+width: 100%; height: 100%;
+                                        background: item.id == root.selected-id ? root.c-active : (item.multi-selected ? root.c-hover : (row-ta.has-hover ? root.c-hover : root.c-elev));
+                                        border-radius: 6px; border-width: 1px; border-color: item.id == root.selected-id ? root.c-accent : root.c-border; clip: true;
                                         if item.id == root.selected-id : Rectangle { x: 0; y: 0; width: 3px; height: 100%; background: root.c-accent; }
                                         if item.id != root.selected-id && item.pinned : Rectangle { x: 0; y: 0; width: 2px; height: 100%; background: root.c-accent; }
                                         if item.multi-selected && item.id != root.selected-id : Rectangle { x: 0; y: 0; width: 3px; height: 100%; background: root.c-accent; }
@@ -616,7 +641,7 @@ export component AppWindow inherits Window {
                                             if item.image-thumb : Rectangle {
                                                 height: 90px; horizontal-stretch: 1;
                                                 Rectangle { x: 0; y: 0; width: 140px; height: 90px; border-radius: 4px; background: root.c-elev; clip: true;
-                                                    Image { width: 100%; height: 100%; source: item.thumb; }
+                                                    Image { width: 100%; height: 100%; image-rendering: smooth; source: item.thumb; }
                                                     if item.is-file : Rectangle { y: 64px; width: 100%; height: 26px; background: #00000088;
                                                         Text { text: item.preview; x: 6px; width: parent.width - 12px; height: 100%; vertical-alignment: center; font-size: 10px; color: #ffffff; overflow: elide; }
                                                     }
@@ -632,8 +657,14 @@ export component AppWindow inherits Window {
                                             }
                                         }
                                         Rectangle { y: parent.height - 1px; height: 1px; width: 100%; background: root.c-border-light; }
+                                        }
                                     }
-                                    if item.group-kind == "image" : GroupImageCard {
+                                    if group.kind == "images" : Rectangle {
+                                        width: 100%; height: 100%;
+                                        FlexboxLayout {
+                                            width: 100%; height: 100%;
+                                            spacing-horizontal: 8px; spacing-vertical: 4px;
+                                    for item in group.items : GroupImageCard {
                                         item: item;
                                         selected: item.id == root.selected-id;
                                         multi: item.multi-selected;
@@ -645,7 +676,14 @@ export component AppWindow inherits Window {
                                         copy => { root.copy-item(item.id); }
                                         delete => { root.delete-item(item.id); }
                                     }
-                                    if item.group-kind == "text" : GroupTextRow {
+                                        }
+                                    }
+                                    if group.kind == "texts" : Rectangle {
+                                        width: 100%; height: 100%;
+                                        background: root.c-elev; border-radius: 6px; border-width: 1px; border-color: root.c-border; clip: true;
+                                        VerticalLayout {
+                                            spacing: 0px; width: 100%; height: 100%;
+                                    for item in group.items : GroupTextRow {
                                         item: item;
                                         selected: item.id == root.selected-id;
                                         multi: item.multi-selected;
@@ -656,6 +694,8 @@ export component AppWindow inherits Window {
                                         favorite => { root.favorite-item(item.id); }
                                         copy => { root.copy-item(item.id); }
                                         delete => { root.delete-item(item.id); }
+                                }
+                                        }
                                     }
                                 }
                             }
@@ -763,6 +803,13 @@ export component AppWindow inherits Window {
                     height: 54px;
                     background: root.c-bg;
                     Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: root.c-border; }
+                    TouchArea {
+                        pointer-event(ev) => {
+                            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) { root.window-drag-start(); }
+                            if (ev.kind == PointerEventKind.move) { root.window-drag-move(); }
+                            if (ev.kind == PointerEventKind.up) { root.window-drag-end(); }
+                        }
+                    }
                     Rectangle { x: 12px; y: 14px; width: 26px; height: 26px; border-radius: 4px;
                         Image { width: 16px; height: 16px; x: 5px; y: 5px; source: @image-url("icons/settings.svg"); colorize: root.c-muted; }
                     }
@@ -772,7 +819,7 @@ export component AppWindow inherits Window {
                         close-ta := TouchArea { clicked => { root.close-settings(); } mouse-cursor: pointer; }
                     }
                 }
-                HorizontalLayout {
+                HorizontalLayout { cross-axis-alignment: center;
                     vertical-stretch: 1;
                     height: 640px;
                     // left navigation
@@ -800,184 +847,347 @@ export component AppWindow inherits Window {
 
                                 // ---------- 通用 ----------
                                 if root.settings-tab == 0 : VerticalLayout {
-                                    spacing: 6px;
-                                    Text { text: @tr("应用设置"); font-size: 14px; font-weight: 600; color: root.c-accent; }
-                                    Rectangle { height: 1px; background: root.c-border; }
-                                    HorizontalLayout { height: 34px;
-                                        Text { text: @tr("登录时启动"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
-                                        ToggleSwitch { checked <=> root.f-auto-start; toggled => { root.settings-save(); } }
-                                    }
-                                    HorizontalLayout { height: 34px;
-                                        Text { text: @tr("静默启动"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
-                                        ToggleSwitch { checked <=> root.f-silent-start; toggled => { root.settings-save(); } }
-                                    }
-                                    HorizontalLayout { height: 34px;
-                                        Text { text: @tr("显示菜单栏图标"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
-                                        ToggleSwitch { checked <=> root.f-show-tray; toggled => { root.settings-save(); } }
-                                    }
-                                    HorizontalLayout { height: 34px;
-                                        Text { text: @tr("显示任务栏图标"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
-                                        ToggleSwitch { checked <=> root.f-show-taskbar; toggled => { root.settings-save(); } }
-                                    }
-                                    Rectangle { height: 1px; background: root.c-border; }
-                                    Text { text: @tr("外观设置"); font-size: 14px; font-weight: 600; color: root.c-accent; }
-                                    HorizontalLayout { height: 34px; spacing: 4px;
-                                        Text { text: @tr("语言"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
-                                        SegOpt { label: @tr("简体中文"); active: root.f-language == 0; clicked => { root.f-language = 0; root.settings-save(); } }
-                                        SegOpt { label: @tr("繁體中文"); active: root.f-language == 1; clicked => { root.f-language = 1; root.settings-save(); } }
-                                        SegOpt { label: "English"; active: root.f-language == 2; clicked => { root.f-language = 2; root.settings-save(); } }
-                                    }
-                                    HorizontalLayout { height: 34px; spacing: 4px;
-                                        Text { text: @tr("主题"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
-                                        SegOpt { label: @tr("深色"); active: root.setting-dark; clicked => { root.setting-dark = true; root.toggle-theme(); } }
-                                        SegOpt { label: @tr("浅色"); active: !root.setting-dark; clicked => { root.setting-dark = false; root.toggle-theme(); } }
-                                    }
-                                    HorizontalLayout { height: 34px; spacing: 4px;
-                                        Text { text: @tr("菜单栏图标风格"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
-                                        SegOpt { label: @tr("彩色"); active: root.f-tray-style == 0; clicked => { root.f-tray-style = 0; root.settings-save(); } }
-                                        SegOpt { label: @tr("灰色"); active: root.f-tray-style == 1; clicked => { root.f-tray-style = 1; root.settings-save(); } }
-                                    }
-                                    Rectangle { height: 1px; background: root.c-border; }
-                                    Text { text: @tr("更新设置"); font-size: 14px; font-weight: 600; color: root.c-accent; }
-                                    HorizontalLayout { height: 34px; spacing: 6px;
-                                        Text { text: @tr("自动检查更新"); font-size: 13px; color: root.c-text; vertical-alignment: center; }
-                                        Text { text: root.update-checking ? @tr("正在检查…") : (root.update-status == "" ? @tr("尚未检查") : root.update-status); font-size: 11px; color: root.update-has-new ? root.c-accent : root.c-muted; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                                        if root.update-has-new : Rectangle { width: 48px; height: 28px; border-radius: 4px; background: root.c-elev; border-width: 1px; border-color: root.c-border;
-                                            Text { text: @tr("下载"); font-size: 11px; color: root.c-accent; horizontal-alignment: center; vertical-alignment: center; }
-                                            TouchArea { clicked => { root.open-update(); } mouse-cursor: pointer; }
+                                    spacing: 10px;
+                                    Text { text: @tr("应用设置"); font-size: 16px; font-weight: 600; color: root.c-text; }
+                                    Rectangle { background: root.c-elev; border-radius: 6px; border-width: 1px; border-color: root.c-border;
+                                        VerticalLayout { padding-left: 14px; padding-right: 14px; spacing: 0px;
+                                            HorizontalLayout { cross-axis-alignment: center; height: 44px;
+                                                Text { text: @tr("登录时启动"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                                ToggleSwitch { checked <=> root.f-auto-start; toggled => { root.settings-save(); } }
+                                            }
+                                            HorizontalLayout { cross-axis-alignment: center; height: 44px;
+                                                Text { text: @tr("静默启动"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                                ToggleSwitch { checked <=> root.f-silent-start; toggled => { root.settings-save(); } }
+                                            }
+                                            HorizontalLayout { cross-axis-alignment: center; height: 44px;
+                                                Text { text: @tr("显示菜单栏图标"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                                ToggleSwitch { checked <=> root.f-show-tray; toggled => { root.settings-save(); } }
+                                            }
+                                            HorizontalLayout { cross-axis-alignment: center; height: 44px;
+                                                Text { text: @tr("显示任务栏图标"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                                ToggleSwitch { checked <=> root.f-show-taskbar; toggled => { root.settings-save(); } }
+                                            }
                                         }
-                                        Rectangle { width: 80px; height: 28px; border-radius: 4px; background: root.c-elev; border-width: 1px; border-color: root.c-border;
-                                            Text { text: @tr("检查更新"); font-size: 11px; color: root.c-text; horizontal-alignment: center; vertical-alignment: center; }
-                                            TouchArea { clicked => { root.check-update(); } mouse-cursor: pointer; }
+                                    }
+                                    Text { text: @tr("外观设置"); font-size: 16px; font-weight: 600; color: root.c-text; }
+                                    Rectangle { background: root.c-elev; border-radius: 6px; border-width: 1px; border-color: root.c-border;
+                                        VerticalLayout { padding-left: 14px; padding-right: 14px; spacing: 0px;
+                                            HorizontalLayout { cross-axis-alignment: center; height: 44px; spacing: 4px;
+                                                Text { text: @tr("语言"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                                SegOpt { label: @tr("简体中文"); active: root.f-language == 0; clicked => { root.f-language = 0; root.settings-save(); } }
+                                                SegOpt { label: @tr("繁體中文"); active: root.f-language == 1; clicked => { root.f-language = 1; root.settings-save(); } }
+                                                SegOpt { label: "English"; active: root.f-language == 2; clicked => { root.f-language = 2; root.settings-save(); } }
+                                            }
+                                            HorizontalLayout { cross-axis-alignment: center; height: 44px; spacing: 4px;
+                                                Text { text: @tr("主题"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                                SegOpt { label: @tr("深色"); active: root.setting-dark; clicked => { root.setting-dark = true; root.toggle-theme(); } }
+                                                SegOpt { label: @tr("浅色"); active: !root.setting-dark; clicked => { root.setting-dark = false; root.toggle-theme(); } }
+                                            }
+                                            HorizontalLayout { cross-axis-alignment: center; height: 44px; spacing: 4px;
+                                                Text { text: @tr("菜单栏图标风格"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                                SegOpt { label: @tr("彩色"); active: root.f-tray-style == 0; clicked => { root.f-tray-style = 0; root.settings-save(); } }
+                                                SegOpt { label: @tr("灰色"); active: root.f-tray-style == 1; clicked => { root.f-tray-style = 1; root.settings-save(); } }
+                                            }
+                                        }
+                                    }
+                                    Text { text: @tr("更新设置"); font-size: 16px; font-weight: 600; color: root.c-text; }
+                                    Rectangle { background: root.c-elev; border-radius: 6px; border-width: 1px; border-color: root.c-border;
+                                        VerticalLayout { padding-left: 14px; padding-right: 14px; spacing: 0px;
+                                            HorizontalLayout { cross-axis-alignment: center; height: 48px; spacing: 6px;
+                                                Text { text: @tr("自动检查更新"); font-size: 13px; color: root.c-text; vertical-alignment: center; }
+                                                Text { text: root.update-checking ? @tr("正在检查…") : (root.update-status == "" ? @tr("尚未检查") : root.update-status); font-size: 11px; color: root.update-has-new ? root.c-accent : root.c-muted; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                                if root.update-has-new : Rectangle { width: 48px; height: 28px; border-radius: 4px; background: root.c-elev; border-width: 1px; border-color: root.c-border;
+                                                    Text { text: @tr("下载"); font-size: 11px; color: root.c-accent; horizontal-alignment: center; vertical-alignment: center; }
+                                                    TouchArea { clicked => { root.open-update(); } mouse-cursor: pointer; }
+                                                }
+                                                Rectangle { width: 80px; height: 28px; border-radius: 4px; background: root.c-elev; border-width: 1px; border-color: root.c-border;
+                                                    Text { text: @tr("检查更新"); font-size: 11px; color: root.c-text; horizontal-alignment: center; vertical-alignment: center; }
+                                                    TouchArea { clicked => { root.check-update(); } mouse-cursor: pointer; }
+                                                }
+                                            }
                                         }
                                     }
                                 }
 
                                 // ---------- 剪贴板 ----------
                                 if root.settings-tab == 1 : VerticalLayout {
-                                    spacing: 6px;
-                                    Text { text: @tr("内容设置"); font-size: 14px; font-weight: 600; color: root.c-accent; }
-                                    Rectangle { height: 1px; background: root.c-border; }
-                                    HorizontalLayout { height: 34px; spacing: 4px;
-                                        Text { text: @tr("自动粘贴"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
-                                        SegOpt { label: @tr("单击"); active: root.f-paste-trigger == 0; clicked => { root.f-paste-trigger = 0; root.settings-save(); } }
-                                        SegOpt { label: @tr("双击"); active: root.f-paste-trigger == 1; clicked => { root.f-paste-trigger = 1; root.settings-save(); } }
+                                    spacing: 10px;
+                                    Text { text: @tr("内容设置"); font-size: 16px; font-weight: 600; color: root.c-text; }
+                                    Rectangle { background: root.c-elev; border-radius: 6px; border-width: 1px; border-color: root.c-border;
+                                        VerticalLayout { padding-left: 14px; padding-right: 14px; spacing: 0px;
+                                            HorizontalLayout { cross-axis-alignment: center; height: 44px; spacing: 4px;
+                                                Text { text: @tr("自动粘贴"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                                SegOpt { label: @tr("单击"); active: root.f-paste-trigger == 0; clicked => { root.f-paste-trigger = 0; root.settings-save(); } }
+                                                SegOpt { label: @tr("双击"); active: root.f-paste-trigger == 1; clicked => { root.f-paste-trigger = 1; root.settings-save(); } }
+                                            }
+                                        }
                                     }
-                                    Rectangle { height: 1px; background: root.c-border; }
-                                    Text { text: @tr("窗口设置"); font-size: 14px; font-weight: 600; color: root.c-accent; }
-                                    HorizontalLayout { height: 34px; spacing: 4px;
-                                        Text { text: @tr("窗口位置"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
-                                        SegOpt { label: @tr("跟随鼠标"); active: root.f-window-pos == 0; clicked => { root.f-window-pos = 0; root.settings-save(); } }
-                                        SegOpt { label: @tr("记住位置"); active: root.f-window-pos == 1; clicked => { root.f-window-pos = 1; root.settings-save(); } }
-                                        SegOpt { label: @tr("居中显示"); active: root.f-window-pos == 2; clicked => { root.f-window-pos = 2; root.settings-save(); } }
-                                    }
-                                    HorizontalLayout { height: 34px;
-                                        Text { text: @tr("激活时回到顶部"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
-                                        ToggleSwitch { checked <=> root.f-scroll-top; toggled => { root.settings-save(); } }
-                                    }
-                                    HorizontalLayout { height: 34px;
-                                        Text { text: @tr("激活时切换至全部分组"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
-                                        ToggleSwitch { checked <=> root.f-reset-filter; toggled => { root.settings-save(); } }
-                                    }
-                                    HorizontalLayout { height: 34px;
-                                        Text { text: @tr("激活时清空搜索栏"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
-                                        ToggleSwitch { checked <=> root.f-clear-search; toggled => { root.settings-save(); } }
+                                    Text { text: @tr("窗口设置"); font-size: 16px; font-weight: 600; color: root.c-text; }
+                                    Rectangle { background: root.c-elev; border-radius: 6px; border-width: 1px; border-color: root.c-border;
+                                        VerticalLayout { padding-left: 14px; padding-right: 14px; spacing: 0px;
+                                            HorizontalLayout { cross-axis-alignment: center; height: 44px; spacing: 4px;
+                                                Text { text: @tr("窗口位置"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                                SegOpt { label: @tr("跟随鼠标"); active: root.f-window-pos == 0; clicked => { root.f-window-pos = 0; root.settings-save(); } }
+                                                SegOpt { label: @tr("记住位置"); active: root.f-window-pos == 1; clicked => { root.f-window-pos = 1; root.settings-save(); } }
+                                                SegOpt { label: @tr("居中显示"); active: root.f-window-pos == 2; clicked => { root.f-window-pos = 2; root.settings-save(); } }
+                                            }
+                                            HorizontalLayout { cross-axis-alignment: center; height: 44px;
+                                                Text { text: @tr("激活时回到顶部"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                                ToggleSwitch { checked <=> root.f-scroll-top; toggled => { root.settings-save(); } }
+                                            }
+                                            HorizontalLayout { cross-axis-alignment: center; height: 44px;
+                                                Text { text: @tr("激活时切换至全部分组"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                                ToggleSwitch { checked <=> root.f-reset-filter; toggled => { root.settings-save(); } }
+                                            }
+                                            HorizontalLayout { cross-axis-alignment: center; height: 44px;
+                                                Text { text: @tr("激活时清空搜索栏"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                                ToggleSwitch { checked <=> root.f-clear-search; toggled => { root.settings-save(); } }
+                                            }
+                                        }
                                     }
                                 }
 
                                 // ---------- 快捷键 ----------
                                 if root.settings-tab == 2 : VerticalLayout {
-                                    spacing: 6px;
-                                    Text { text: @tr("快捷键设置"); font-size: 14px; font-weight: 600; color: root.c-accent; }
-                                    Rectangle { height: 1px; background: root.c-border; }
-                                    HorizontalLayout { height: 34px;
-                                        Text { text: @tr("呼出/隐藏面板"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
-                                        hk-recorder-focus := FocusScope {
-                                            width: hotkey-display.preferred-width + 20px; height: 28px;
-                                            Rectangle { width: 100%; height: 100%; border-radius: 4px; background: root.c-elev; border-width: 1px; border-color: root.recording-hotkey ? root.c-accent : root.c-border;
-                                                TouchArea { clicked => { root.recording-hotkey = true; hk-recorder-focus.focus(); } mouse-cursor: pointer; }
-                                            }
-                                            hotkey-display := Text { text: root.recording-hotkey ? @tr("请按下快捷键…") : root.setting-hotkey; font-size: 12px; color: root.recording-hotkey ? root.c-accent : root.c-text; x: 10px; y: 0; height: 100%; vertical-alignment: center; }
-                                            key-pressed(ev) => {
-                                                if (root.recording-hotkey) {
-                                                    if (ev.text == Key.Shift || ev.text == Key.Control || ev.text == Key.Alt || ev.text == Key.Meta || ev.text == Key.ShiftR || ev.text == Key.ControlR || ev.text == Key.MetaR) { return accept; }
-                                                    root.hotkey-key(ev.modifiers.control, ev.modifiers.shift, ev.modifiers.alt, ev.modifiers.meta, ev.text);
-                                                    return accept;
+                                    spacing: 8px;
+                                    Text { text: @tr("快捷键设置"); font-size: 16px; font-weight: 600; color: root.c-text; }
+                                    Rectangle {
+                                        background: root.c-elev; border-radius: 6px; border-width: 1px; border-color: root.c-border;
+                                        VerticalLayout {
+                                            padding: 14px; spacing: 4px;
+                                            HorizontalLayout { cross-axis-alignment: center;
+                                                spacing: 12px;
+                                                VerticalLayout {
+                                                    spacing: 2px; horizontal-stretch: 1;
+                                                    Text { text: @tr("呼出/隐藏面板"); font-size: 13px; color: root.c-text; }
+                                                    Text { text: @tr("修饰键（Ctrl / Shift / Alt / Cmd）+ 任意键"); font-size: 11px; color: root.c-muted; wrap: word-wrap; }
                                                 }
-                                                return reject;
+                                                hk-recorder-focus := FocusScope {
+                                                    width: max(hotkey-display.preferred-width + 26px, 94px); height: 30px;
+                                                    Rectangle { width: 100%; height: 100%; border-radius: 4px; background: root.recording-hotkey ? root.c-elev : root.c-bg; border-width: 1px; border-color: root.recording-hotkey ? root.c-warning : root.c-accent;
+                                                        TouchArea { clicked => { root.recording-hotkey = true; hk-recorder-focus.focus(); } mouse-cursor: pointer; }
+                                                    }
+                                                    hotkey-display := Text { text: root.recording-hotkey ? @tr("请按下快捷键…") : root.setting-hotkey; font-family: "Cascadia Mono"; font-size: 12px; font-weight: 600; color: root.recording-hotkey ? root.c-warning : root.c-accent; x: 12px; y: 0; height: 100%; vertical-alignment: center; }
+                                                    key-pressed(ev) => {
+                                                        if (root.recording-hotkey) {
+                                                            if (ev.text == Key.Shift || ev.text == Key.Control || ev.text == Key.Alt || ev.text == Key.Meta || ev.text == Key.ShiftR || ev.text == Key.ControlR || ev.text == Key.MetaR) { return accept; }
+                                                            root.hotkey-key(ev.modifiers.control, ev.modifiers.shift, ev.modifiers.alt, ev.modifiers.meta, ev.text);
+                                                            return accept;
+                                                        }
+                                                        return reject;
+                                                    }
+                                                }
                                             }
                                         }
                                     }
-                                    Rectangle { height: 1px; background: root.c-border; }
-                                    Text { text: @tr("切换分类"); font-size: 14px; font-weight: 600; color: root.c-accent; }
-                                    HorizontalLayout { height: 34px;
-                                        Text { text: @tr("启用切换分类快捷键"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
-                                        ToggleSwitch { checked <=> root.setting-tab-hotkeys; toggled => { root.settings-save(); } }
+
+                                    Text { text: @tr("切换分类"); font-size: 16px; font-weight: 600; color: root.c-text; }
+                                    Rectangle {
+                                        background: root.c-elev; border-radius: 6px; border-width: 1px; border-color: root.c-border;
+                                        VerticalLayout {
+                                            padding-left: 14px; padding-right: 14px; padding-top: 8px; padding-bottom: 8px; spacing: 0px;
+                                            HorizontalLayout { cross-axis-alignment: center; height: 50px; spacing: 12px;
+                                                VerticalLayout { spacing: 2px; horizontal-stretch: 1;
+                                                    Text { text: @tr("启用切换分类快捷键"); font-size: 13px; color: root.c-text; }
+                                                    Text { text: @tr("在面板内或全局按下，可快速切换到对应分类（即使应用未聚焦也生效）。"); font-size: 11px; color: root.c-muted; wrap: word-wrap; }
+                                                }
+                                                ToggleSwitch { checked <=> root.setting-tab-hotkeys; toggled => { root.settings-save(); } }
+                                            }
+                                            Rectangle { height: 1px; background: root.c-border-light; }
+                                            Rectangle { height: 36px; opacity: root.setting-tab-hotkeys ? 1 : 0.45;
+                                                Image { x: 0; y: 10px; width: 16px; height: 16px; source: @image-url("icons/star.svg"); colorize: root.c-text2; }
+                                                Text { x: 24px; y: 0; height: 100%; text: @tr("收藏"); font-size: 13px; color: root.c-text; vertical-alignment: center; }
+                                                Kbd { x: parent.width - self.width; y: 6px; label: "Alt + 1"; }
+                                            }
+                                            Rectangle { height: 1px; background: root.c-border-light; }
+                                            Rectangle { height: 36px; opacity: root.setting-tab-hotkeys ? 1 : 0.45;
+                                                Image { x: 0; y: 10px; width: 16px; height: 16px; source: @image-url("icons/file-text.svg"); colorize: root.c-text2; }
+                                                Text { x: 24px; y: 0; height: 100%; text: @tr("文本"); font-size: 13px; color: root.c-text; vertical-alignment: center; }
+                                                Kbd { x: parent.width - self.width; y: 6px; label: "Alt + 2"; }
+                                            }
+                                            Rectangle { height: 1px; background: root.c-border-light; }
+                                            Rectangle { height: 36px; opacity: root.setting-tab-hotkeys ? 1 : 0.45;
+                                                Image { x: 0; y: 10px; width: 16px; height: 16px; source: @image-url("icons/image.svg"); colorize: root.c-text2; }
+                                                Text { x: 24px; y: 0; height: 100%; text: @tr("图片"); font-size: 13px; color: root.c-text; vertical-alignment: center; }
+                                                Kbd { x: parent.width - self.width; y: 6px; label: "Alt + 3"; }
+                                            }
+                                            Rectangle { height: 1px; background: root.c-border-light; }
+                                            Rectangle { height: 36px; opacity: root.setting-tab-hotkeys ? 1 : 0.45;
+                                                Image { x: 0; y: 10px; width: 16px; height: 16px; source: @image-url("icons/file.svg"); colorize: root.c-text2; }
+                                                Text { x: 24px; y: 0; height: 100%; text: @tr("文件"); font-size: 13px; color: root.c-text; vertical-alignment: center; }
+                                                Kbd { x: parent.width - self.width; y: 6px; label: "Alt + 4"; }
+                                            }
+                                            Rectangle { height: 1px; background: root.c-border-light; }
+                                            Rectangle { height: 36px; opacity: root.setting-tab-hotkeys ? 1 : 0.45;
+                                                Image { x: 0; y: 10px; width: 16px; height: 16px; source: @image-url("icons/link.svg"); colorize: root.c-text2; }
+                                                Text { x: 24px; y: 0; height: 100%; text: @tr("链接"); font-size: 13px; color: root.c-text; vertical-alignment: center; }
+                                                Kbd { x: parent.width - self.width; y: 6px; label: "Alt + 5"; }
+                                            }
+                                            Rectangle { height: 1px; background: root.c-border-light; }
+                                            Rectangle { height: 36px; opacity: root.setting-tab-hotkeys ? 1 : 0.45;
+                                                Image { x: 0; y: 10px; width: 16px; height: 16px; source: @image-url("icons/code.svg"); colorize: root.c-text2; }
+                                                Text { x: 24px; y: 0; height: 100%; text: @tr("代码"); font-size: 13px; color: root.c-text; vertical-alignment: center; }
+                                                Kbd { x: parent.width - self.width; y: 6px; label: "Alt + 6"; }
+                                            }
+                                        }
                                     }
-                                    HorizontalLayout { height: 30px; spacing: 4px; Text { text: @tr("收藏"); font-size: 13px; color: root.c-text2; vertical-alignment: center; horizontal-stretch: 1; } Text { text: "Alt + 1"; font-size: 12px; color: root.c-text; vertical-alignment: center; } }
-                                    HorizontalLayout { height: 30px; spacing: 4px; Text { text: @tr("文本"); font-size: 13px; color: root.c-text2; vertical-alignment: center; horizontal-stretch: 1; } Text { text: "Alt + 2"; font-size: 12px; color: root.c-text; vertical-alignment: center; } }
-                                    HorizontalLayout { height: 30px; spacing: 4px; Text { text: @tr("图片"); font-size: 13px; color: root.c-text2; vertical-alignment: center; horizontal-stretch: 1; } Text { text: "Alt + 3"; font-size: 12px; color: root.c-text; vertical-alignment: center; } }
-                                    HorizontalLayout { height: 30px; spacing: 4px; Text { text: @tr("文件"); font-size: 13px; color: root.c-text2; vertical-alignment: center; horizontal-stretch: 1; } Text { text: "Alt + 4"; font-size: 12px; color: root.c-text; vertical-alignment: center; } }
-                                    HorizontalLayout { height: 30px; spacing: 4px; Text { text: @tr("链接"); font-size: 13px; color: root.c-text2; vertical-alignment: center; horizontal-stretch: 1; } Text { text: "Alt + 5"; font-size: 12px; color: root.c-text; vertical-alignment: center; } }
-                                    HorizontalLayout { height: 30px; spacing: 4px; Text { text: @tr("代码"); font-size: 13px; color: root.c-text2; vertical-alignment: center; horizontal-stretch: 1; } Text { text: "Alt + 6"; font-size: 12px; color: root.c-text; vertical-alignment: center; } }
-                                    Rectangle { height: 1px; background: root.c-border; }
-                                    Text { text: @tr("应用内快捷键"); font-size: 14px; font-weight: 600; color: root.c-accent; }
-                                    Text { text: @tr("仅在面板内生效，不参与全局注册，无需开关。"); font-size: 12px; color: root.c-text2; }
-                                    Text { text: @tr("Tab / ← →：切换分类　　↑ ↓：选择条目　　Enter：粘贴所选"); font-size: 12px; color: root.c-text2; wrap: word-wrap; }
-                                    Text { text: @tr("Space：预览详情　　Esc：关闭面板　　Delete：删除选中"); font-size: 12px; color: root.c-text2; wrap: word-wrap; }
+
+                                    Text { text: @tr("应用内快捷键"); font-size: 16px; font-weight: 600; color: root.c-text; }
+                                    Rectangle {
+                                        background: root.c-elev; border-radius: 6px; border-width: 1px; border-color: root.c-border;
+                                        VerticalLayout {
+                                            padding-left: 14px; padding-right: 14px; padding-top: 12px; padding-bottom: 10px; spacing: 0px;
+                                            Text { text: @tr("仅在面板获得焦点时生效，不会与其它软件的全局快捷键冲突。"); font-size: 12px; color: root.c-muted; wrap: word-wrap; }
+                                            Rectangle { height: 6px; }
+                                            HorizontalLayout { cross-axis-alignment: center; height: 40px; spacing: 8px;
+                                                Text { text: @tr("切换分类"); font-size: 13px; color: root.c-muted; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+                                                HorizontalLayout { cross-axis-alignment: center; horizontal-stretch: 0;  spacing: 5px;
+                                                    Kbd { label: "Tab"; }
+                                                    Text { text: "/"; font-size: 11px; color: root.c-muted; vertical-alignment: center; }
+                                                    Kbd { label: "Shift + Tab"; }
+                                                    Text { text: "/"; font-size: 11px; color: root.c-muted; vertical-alignment: center; }
+                                                    Kbd { label: "←"; }
+                                                    Text { text: "/"; font-size: 11px; color: root.c-muted; vertical-alignment: center; }
+                                                    Kbd { label: "→"; }
+                                                }
+                                            }
+                                            Rectangle { height: 1px; background: root.c-border-light; }
+                                            HorizontalLayout { cross-axis-alignment: center; height: 40px; spacing: 8px;
+                                                Text { text: @tr("上下选择"); font-size: 13px; color: root.c-muted; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+                                                HorizontalLayout { cross-axis-alignment: center; horizontal-stretch: 0;  spacing: 5px;
+                                                    Kbd { label: "↑"; }
+                                                    Text { text: "/"; font-size: 11px; color: root.c-muted; vertical-alignment: center; }
+                                                    Kbd { label: "↓"; }
+                                                }
+                                            }
+                                            Rectangle { height: 1px; background: root.c-border-light; }
+                                            HorizontalLayout { cross-axis-alignment: center; height: 40px; spacing: 8px;
+                                                Text { text: @tr("预览 / 查看详情"); font-size: 13px; color: root.c-muted; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+                                                HorizontalLayout { cross-axis-alignment: center; horizontal-stretch: 0;  spacing: 5px;
+                                                    Kbd { label: "Space"; }
+                                                }
+                                            }
+                                            Rectangle { height: 1px; background: root.c-border-light; }
+                                            HorizontalLayout { cross-axis-alignment: center; height: 56px; spacing: 8px;
+                                                Text { text: @tr("专属操作（图片：保存 / 文件：在文件夹中显示 / 链接：浏览器打开）"); font-size: 13px; color: root.c-muted; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+                                                HorizontalLayout { cross-axis-alignment: center; horizontal-stretch: 0;  spacing: 5px;
+                                                    Kbd { label: "Space"; }
+                                                    Rectangle { width: 2px; }
+                                                    Kbd { label: "Space"; }
+                                                }
+                                            }
+                                            Rectangle { height: 1px; background: root.c-border-light; }
+                                            HorizontalLayout { cross-axis-alignment: center; height: 40px; spacing: 8px;
+                                                Text { text: @tr("粘贴选中项"); font-size: 13px; color: root.c-muted; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+                                                HorizontalLayout { cross-axis-alignment: center; horizontal-stretch: 0;  spacing: 5px;
+                                                    Kbd { label: "双击"; }
+                                                    Text { text: "/"; font-size: 11px; color: root.c-muted; vertical-alignment: center; }
+                                                    Kbd { label: "Enter"; }
+                                                }
+                                            }
+                                            Rectangle { height: 1px; background: root.c-border-light; }
+                                            HorizontalLayout { cross-axis-alignment: center; height: 40px; spacing: 8px;
+                                                Text { text: @tr("删除选中项"); font-size: 13px; color: root.c-muted; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+                                                HorizontalLayout { cross-axis-alignment: center; horizontal-stretch: 0;  spacing: 5px;
+                                                    Kbd { label: "Delete"; }
+                                                    Text { text: "/"; font-size: 11px; color: root.c-muted; vertical-alignment: center; }
+                                                    Kbd { label: "Backspace"; }
+                                                }
+                                            }
+                                            Rectangle { height: 1px; background: root.c-border-light; }
+                                            HorizontalLayout { cross-axis-alignment: center; height: 40px; spacing: 8px;
+                                                Text { text: @tr("关闭面板 / 退出详情"); font-size: 13px; color: root.c-muted; vertical-alignment: center; horizontal-stretch: 1; wrap: word-wrap; }
+                                                HorizontalLayout { cross-axis-alignment: center; horizontal-stretch: 0;  spacing: 5px;
+                                                    Kbd { label: "Esc"; }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
 
                                 // ---------- 数据管理 ----------
                                 if root.settings-tab == 3 : VerticalLayout {
-                                    spacing: 6px;
-                                    Text { text: @tr("数据安全"); font-size: 14px; font-weight: 600; color: root.c-accent; }
-                                    Rectangle { height: 1px; background: root.c-border; }
-                                    Text { text: @tr("所有文本内容使用 AES-256-GCM 加密存储，密钥保存在系统密钥环中。"); font-size: 12px; color: root.c-text2; wrap: word-wrap; }
-                                    HorizontalLayout { height: 34px;
-                                        Text { text: @tr("数据目录"); font-size: 13px; color: root.c-text; vertical-alignment: center; width: 120px; }
-                                        Text { text: root.setting-data-dir; font-size: 11px; color: root.c-text2; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                                    }
-                                    Rectangle { height: 1px; background: root.c-border; }
-                                    Text { text: @tr("存储设置"); font-size: 14px; font-weight: 600; color: root.c-accent; }
-                                    HorizontalLayout { height: 34px;
-                                        Text { text: @tr("最大保留条数"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
-                                        Text { text: @tr("0=不限制"); font-size: 10px; color: root.c-muted; vertical-alignment: center; }
-                                        Rectangle { width: 26px; height: 26px; border-radius: 4px; background: mi-minus.has-hover ? root.c-hover : root.c-elev; border-width: 1px; border-color: root.c-border;
-                                            Text { text: "−"; font-size: 16px; color: root.c-text; horizontal-alignment: center; vertical-alignment: center; }
-                                            mi-minus := TouchArea { clicked => { root.setting-max-items = max(0, root.setting-max-items - 100); root.settings-save(); } mouse-cursor: pointer; }
-                                        }
-                                        Text { text: root.setting-max-items; font-size: 13px; color: root.c-text; width: 54px; horizontal-alignment: center; vertical-alignment: center; }
-                                        Rectangle { width: 26px; height: 26px; border-radius: 4px; background: mi-plus.has-hover ? root.c-hover : root.c-elev; border-width: 1px; border-color: root.c-border;
-                                            Text { text: "+"; font-size: 16px; color: root.c-text; horizontal-alignment: center; vertical-alignment: center; }
-                                            mi-plus := TouchArea { clicked => { root.setting-max-items = min(100000, root.setting-max-items + 100); root.settings-save(); } mouse-cursor: pointer; }
+                                    spacing: 10px;
+                                    Text { text: @tr("数据安全"); font-size: 16px; font-weight: 600; color: root.c-text; }
+                                    Rectangle { background: root.c-elev; border-radius: 6px; border-width: 1px; border-color: root.c-border;
+                                        VerticalLayout { padding-left: 14px; padding-right: 14px; padding-top: 10px; padding-bottom: 4px; spacing: 0px;
+                                            Text { text: @tr("所有文本内容使用 AES-256-GCM 加密存储，密钥保存在系统密钥环中。"); font-size: 12px; color: root.c-text2; wrap: word-wrap; }
+                                            Rectangle { height: 8px; }
+                                            HorizontalLayout { cross-axis-alignment: center; height: 36px;
+                                                Text { text: @tr("数据目录"); font-size: 13px; color: root.c-text; vertical-alignment: center; width: 120px; }
+                                                Text { text: root.setting-data-dir; font-size: 11px; color: root.c-text2; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                                            }
                                         }
                                     }
-                                    HorizontalLayout { height: 34px;
-                                        Text { text: @tr("最大保留天数"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
-                                        Text { text: @tr("0=不限制"); font-size: 10px; color: root.c-muted; vertical-alignment: center; }
-                                        Rectangle { width: 26px; height: 26px; border-radius: 4px; background: md-minus.has-hover ? root.c-hover : root.c-elev; border-width: 1px; border-color: root.c-border;
-                                            Text { text: "−"; font-size: 16px; color: root.c-text; horizontal-alignment: center; vertical-alignment: center; }
-                                            md-minus := TouchArea { clicked => { root.setting-max-days = max(0, root.setting-max-days - 1); root.settings-save(); } mouse-cursor: pointer; }
-                                        }
-                                        Text { text: root.setting-max-days; font-size: 13px; color: root.c-text; width: 54px; horizontal-alignment: center; vertical-alignment: center; }
-                                        Rectangle { width: 26px; height: 26px; border-radius: 4px; background: md-plus.has-hover ? root.c-hover : root.c-elev; border-width: 1px; border-color: root.c-border;
-                                            Text { text: "+"; font-size: 16px; color: root.c-text; horizontal-alignment: center; vertical-alignment: center; }
-                                            md-plus := TouchArea { clicked => { root.setting-max-days = min(100000, root.setting-max-days + 1); root.settings-save(); } mouse-cursor: pointer; }
+                                    Text { text: @tr("存储设置"); font-size: 16px; font-weight: 600; color: root.c-text; }
+                                    Rectangle { background: root.c-elev; border-radius: 6px; border-width: 1px; border-color: root.c-border;
+                                        VerticalLayout { padding-left: 14px; padding-right: 14px; spacing: 0px;
+                                            HorizontalLayout { cross-axis-alignment: center; height: 46px;
+                                                Text { text: @tr("最大保留条数"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                                Text { text: @tr("0=不限制"); font-size: 10px; color: root.c-muted; vertical-alignment: center; }
+                                                Rectangle { width: 26px; height: 26px; border-radius: 4px; background: mi-minus.has-hover ? root.c-hover : root.c-elev; border-width: 1px; border-color: root.c-border;
+                                                    Text { text: "−"; font-size: 16px; color: root.c-text; horizontal-alignment: center; vertical-alignment: center; }
+                                                    mi-minus := TouchArea { clicked => { root.setting-max-items = max(0, root.setting-max-items - 100); root.settings-save(); } mouse-cursor: pointer; }
+                                                }
+                                                Rectangle { width: 64px; height: 26px; border-radius: 4px; background: root.c-bg; border-width: 1px; border-color: mi-input.has-focus ? root.c-accent : root.c-border;
+                                                    mi-input := TextInput {
+                                                        width: 100%; height: 100%;
+                                                        text <=> root.setting-max-items-text;
+                                                        input-type: InputType.number;
+                                                        horizontal-alignment: center; vertical-alignment: center;
+                                                        font-size: 13px; color: root.c-text;
+                                                        accepted => { root.setting-number-commit(0, self.text); }
+                                                        changed has-focus => { if (!self.has-focus) { root.setting-number-commit(0, self.text); } }
+                                                    }
+                                                }
+                                                Rectangle { width: 26px; height: 26px; border-radius: 4px; background: mi-plus.has-hover ? root.c-hover : root.c-elev; border-width: 1px; border-color: root.c-border;
+                                                    Text { text: "+"; font-size: 16px; color: root.c-text; horizontal-alignment: center; vertical-alignment: center; }
+                                                    mi-plus := TouchArea { clicked => { root.setting-max-items = min(100000, root.setting-max-items + 100); root.settings-save(); } mouse-cursor: pointer; }
+                                                }
+                                            }
+                                            Rectangle { height: 1px; background: root.c-border-light; }
+                                            HorizontalLayout { cross-axis-alignment: center; height: 46px;
+                                                Text { text: @tr("最大保留天数"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                                Text { text: @tr("0=不限制"); font-size: 10px; color: root.c-muted; vertical-alignment: center; }
+                                                Rectangle { width: 26px; height: 26px; border-radius: 4px; background: md-minus.has-hover ? root.c-hover : root.c-elev; border-width: 1px; border-color: root.c-border;
+                                                    Text { text: "−"; font-size: 16px; color: root.c-text; horizontal-alignment: center; vertical-alignment: center; }
+                                                    md-minus := TouchArea { clicked => { root.setting-max-days = max(0, root.setting-max-days - 1); root.settings-save(); } mouse-cursor: pointer; }
+                                                }
+                                                Rectangle { width: 64px; height: 26px; border-radius: 4px; background: root.c-bg; border-width: 1px; border-color: md-input.has-focus ? root.c-accent : root.c-border;
+                                                    md-input := TextInput {
+                                                        width: 100%; height: 100%;
+                                                        text <=> root.setting-max-days-text;
+                                                        input-type: InputType.number;
+                                                        horizontal-alignment: center; vertical-alignment: center;
+                                                        font-size: 13px; color: root.c-text;
+                                                        accepted => { root.setting-number-commit(1, self.text); }
+                                                        changed has-focus => { if (!self.has-focus) { root.setting-number-commit(1, self.text); } }
+                                                    }
+                                                }
+                                                Rectangle { width: 26px; height: 26px; border-radius: 4px; background: md-plus.has-hover ? root.c-hover : root.c-elev; border-width: 1px; border-color: root.c-border;
+                                                    Text { text: "+"; font-size: 16px; color: root.c-text; horizontal-alignment: center; vertical-alignment: center; }
+                                                    md-plus := TouchArea { clicked => { root.setting-max-days = min(100000, root.setting-max-days + 1); root.settings-save(); } mouse-cursor: pointer; }
+                                                }
+                                            }
                                         }
                                     }
-                                    Rectangle { height: 1px; background: root.c-border; }                                    Text { text: @tr("导入导出"); font-size: 14px; font-weight: 600; color: root.c-accent; }
-                                    HorizontalLayout { height: 34px;
-                                        Text { text: @tr("导出数据（JSON，不含图片二进制）"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
-                                        Rectangle { width: 110px; height: 30px; border-radius: 4px; background: root.c-elev; border-width: 1px; border-color: root.c-border;
-                                            Text { text: @tr("导出 JSON"); font-size: 12px; color: root.c-text; horizontal-alignment: center; vertical-alignment: center; }
-                                            TouchArea { clicked => { root.key-action("export-json"); } mouse-cursor: pointer; }
+                                    Text { text: @tr("导入导出"); font-size: 16px; font-weight: 600; color: root.c-text; }
+                                    Rectangle { background: root.c-elev; border-radius: 6px; border-width: 1px; border-color: root.c-border;
+                                        VerticalLayout { padding-left: 14px; padding-right: 14px; spacing: 0px;
+                                            HorizontalLayout { cross-axis-alignment: center; height: 48px;
+                                                Text { text: @tr("导出数据（JSON，不含图片二进制）"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                                Rectangle { width: 110px; height: 30px; border-radius: 4px; background: root.c-bg; border-width: 1px; border-color: root.c-border;
+                                                    Text { text: @tr("导出 JSON"); font-size: 12px; color: root.c-text; horizontal-alignment: center; vertical-alignment: center; }
+                                                    TouchArea { clicked => { root.key-action("export-json"); } mouse-cursor: pointer; }
+                                                }
+                                            }
+                                            Rectangle { height: 1px; background: root.c-border-light; }
+                                            HorizontalLayout { cross-axis-alignment: center; height: 44px;
+                                                Text { text: @tr("导入数据"); font-size: 13px; color: root.c-muted; vertical-alignment: center; horizontal-stretch: 1; }
+                                                Text { text: @tr("即将推出"); font-size: 11px; color: root.c-muted; vertical-alignment: center; }
+                                            }
                                         }
                                     }
-                                    HorizontalLayout { height: 34px;
-                                        Text { text: @tr("导入数据"); font-size: 13px; color: root.c-muted; vertical-alignment: center; horizontal-stretch: 1; }
-                                        Text { text: @tr("即将推出"); font-size: 11px; color: root.c-muted; vertical-alignment: center; }
-                                    }
-                                    Rectangle { height: 1px; background: root.c-border; }
                                     Rectangle { width: 170px; height: 34px; border-radius: 4px; background: root.c-elev; border-width: 1px; border-color: root.c-danger;
                                         Text { text: @tr("清空非收藏历史"); font-size: 12px; color: root.c-danger; horizontal-alignment: center; vertical-alignment: center; }
                                         TouchArea { clicked => { root.clear-history(); } mouse-cursor: pointer; }
@@ -985,48 +1195,63 @@ export component AppWindow inherits Window {
                                 }
 
                                 if root.settings-tab == 4 : VerticalLayout {
-                                    spacing: 6px;
-                                    Text { text: "Emoji"; font-size: 14px; font-weight: 600; color: root.c-accent; }
-                                    Rectangle { height: 1px; background: root.c-border; }
-                                    HorizontalLayout { height: 34px;
-                                        Text { text: @tr("启用 Emoji 功能"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
-                                        ToggleSwitch { checked <=> root.setting-emoji-enabled; toggled => { root.settings-save(); } }
+                                    spacing: 10px;
+                                    Text { text: "Emoji"; font-size: 16px; font-weight: 600; color: root.c-text; }
+                                    Rectangle { background: root.c-elev; border-radius: 6px; border-width: 1px; border-color: root.c-border;
+                                        VerticalLayout { padding-left: 14px; padding-right: 14px; spacing: 0px;
+                                            HorizontalLayout { cross-axis-alignment: center; height: 44px;
+                                                Text { text: @tr("启用 Emoji 功能"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                                ToggleSwitch { checked <=> root.setting-emoji-enabled; toggled => { root.settings-save(); } }
+                                            }
+                                            Rectangle { height: 1px; background: root.c-border-light; }
+                                            HorizontalLayout { cross-axis-alignment: center; height: 44px;
+                                                Text { text: @tr("显示完整表情库（物品/旗帜 + 肤色）"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
+                                                ToggleSwitch { checked <=> root.setting-extended-emoji; toggled => { root.settings-save(); } }
+                                            }
+                                            Rectangle { height: 8px; }
+                                            Text { text: @tr("关闭 Emoji 功能后隐藏 Emoji 入口并释放相关数据；完整表情库切换后立即生效。"); font-size: 12px; color: root.c-text2; wrap: word-wrap; }
+                                            Rectangle { height: 12px; }
+                                        }
                                     }
-                                    HorizontalLayout { height: 34px;
-                                        Text { text: @tr("显示完整表情库（物品/旗帜 + 肤色）"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
-                                        ToggleSwitch { checked <=> root.setting-extended-emoji; toggled => { root.settings-save(); } }
-                                    }
-                                    Text { text: @tr("关闭 Emoji 功能后隐藏 Emoji 入口并释放相关数据；完整表情库切换后立即生效。"); font-size: 12px; color: root.c-text2; wrap: word-wrap; }
                                 }
 
                                 if root.settings-tab == 5 : VerticalLayout {
-                                    spacing: 8px;
-                                    HorizontalLayout { height: 72px; spacing: 12px;
-                                        Image { width: 64px; height: 64px; source: @image-url("assets/appicon.png"); }
-                                        VerticalLayout { spacing: 2px;
-                                            Text { text: "Arpeggio"; font-size: 20px; font-weight: 600; color: root.c-text; }
-                                            Text { text: root.app-version; font-size: 12px; color: root.c-text2; }
+                                    spacing: 10px;
+                                    Rectangle { background: root.c-elev; border-radius: 6px; border-width: 1px; border-color: root.c-border;
+                                        HorizontalLayout { cross-axis-alignment: center; padding: 16px; spacing: 14px;
+                                            Rectangle { width: 48px; height: 48px; border-radius: 6px; clip: true;
+                                                Image { width: 100%; height: 100%; image-fit: contain; image-rendering: smooth; source: @image-url("assets/appicon-display.png"); }
+                                            }
+                                            VerticalLayout { spacing: 2px;
+                                                Text { text: "Arpeggio"; font-size: 20px; font-weight: 600; color: root.c-text; }
+                                                Text { text: root.app-version; font-size: 12px; color: root.c-text2; }
+                                            }
                                         }
                                     }
                                     Text { text: @tr("跨平台剪切板管理工具"); font-size: 13px; color: root.c-text2; }
-                                    Rectangle { height: 1px; background: root.c-border; }
-                                    HorizontalLayout { height: 28px; Text { text: @tr("技术栈"); font-size: 12px; color: root.c-muted; width: 80px; } Text { text: "Rust · Slint · SQLite"; font-size: 12px; color: root.c-text2; } }
-                                    HorizontalLayout { height: 28px; Text { text: @tr("官网"); font-size: 12px; color: root.c-muted; width: 80px; } Text { text: "github.com/Crequency/Arpeggio"; font-size: 12px; color: root.c-accent; } }
-                                    HorizontalLayout { height: 28px; Text { text: @tr("开源协议"); font-size: 12px; color: root.c-muted; width: 80px; } Text { text: @tr("Apache-2.0（Slint 授权待迁移）"); font-size: 12px; color: root.c-text2; } }
-                                    Rectangle { width: 150px; height: 32px; border-radius: 4px; background: diag-ta.has-hover ? root.c-hover : root.c-elev; border-width: 1px; border-color: root.c-border;
-                                        Text { text: @tr("导出诊断包"); font-size: 12px; color: root.c-text; horizontal-alignment: center; vertical-alignment: center; }
-                                        diag-ta := TouchArea { clicked => { root.key-action("export-diagnostics"); } mouse-cursor: pointer; }
+                                    Rectangle { background: root.c-elev; border-radius: 6px; border-width: 1px; border-color: root.c-border;
+                                        VerticalLayout { padding-left: 14px; padding-right: 14px; spacing: 0px;
+                                            HorizontalLayout { cross-axis-alignment: center; height: 36px; Text { text: @tr("技术栈"); font-size: 12px; color: root.c-muted; width: 90px; vertical-alignment: center; } Text { text: "Rust · Slint · SQLite"; font-size: 12px; color: root.c-text2; vertical-alignment: center; } }
+                                            Rectangle { height: 1px; background: root.c-border-light; }
+                                            HorizontalLayout { cross-axis-alignment: center; height: 36px; Text { text: @tr("官网"); font-size: 12px; color: root.c-muted; width: 90px; vertical-alignment: center; } Text { text: "github.com/Crequency/Arpeggio"; font-size: 12px; color: root.c-accent; vertical-alignment: center; } }
+                                            Rectangle { height: 1px; background: root.c-border-light; }
+                                            HorizontalLayout { cross-axis-alignment: center; height: 36px; Text { text: @tr("开源协议"); font-size: 12px; color: root.c-muted; width: 90px; vertical-alignment: center; } Text { text: @tr("Apache-2.0（Slint 授权待迁移）"); font-size: 12px; color: root.c-text2; vertical-alignment: center; } }
+                                        }
+                                    }
+                                    Rectangle { background: root.c-elev; border-radius: 6px; border-width: 1px; border-color: root.c-border;
+                                        HorizontalLayout { cross-axis-alignment: center; padding: 14px; spacing: 12px;
+                                            VerticalLayout { spacing: 2px; horizontal-stretch: 1;
+                                                Text { text: @tr("导出诊断包"); font-size: 13px; color: root.c-text; }
+                                                Text { text: @tr("包含运行日志与系统信息，用于排查问题。"); font-size: 11px; color: root.c-muted; wrap: word-wrap; }
+                                            }
+                                            Rectangle { width: 120px; height: 30px; border-radius: 4px; background: diag-ta.has-hover ? root.c-hover : root.c-bg; border-width: 1px; border-color: root.c-border;
+                                                Text { text: @tr("导出诊断包"); font-size: 12px; color: root.c-text; horizontal-alignment: center; vertical-alignment: center; }
+                                                diag-ta := TouchArea { clicked => { root.key-action("export-diagnostics"); } mouse-cursor: pointer; }
+                                            }
+                                        }
                                     }
                                 }
 
-                                Rectangle { height: 1px; background: root.c-border; }
-                                HorizontalLayout { spacing: 8px;
-                                    Rectangle { width: 110px; height: 34px; border-radius: 4px; background: root.c-accent;
-                                        Text { text: @tr("保存设置"); font-size: 12px; color: root.c-accent-fg; horizontal-alignment: center; vertical-alignment: center; }
-                                        TouchArea { clicked => { root.settings-save(); } mouse-cursor: pointer; }
-                                    }
-                                    Text { text: @tr("更改会立即保存并生效（热键切换立即重新注册）。"); font-size: 11px; color: root.c-muted; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
-                                }
                             }
                         }
                     }
@@ -1063,7 +1288,7 @@ export component AppWindow inherits Window {
                         Rectangle {
                             VerticalLayout {
                                 padding: 14px;
-                                if root.detail-is-image : Rectangle { width: 100%; height: 360px; Image { width: 100%; height: 100%; image-fit: contain; source: root.detail-image; } TouchArea { clicked => { root.key-action("escape"); } } }
+                                if root.detail-is-image : Rectangle { width: 100%; height: 360px; Image { width: 100%; height: 100%; image-fit: contain; image-rendering: smooth; source: root.detail-image; } TouchArea { clicked => { root.key-action("escape"); } } }
                                 if !root.detail-is-image && root.detail-is-code : StyledText { text: root.detail-styled; default-color: root.c-text; default-font-family: "Cascadia Mono"; default-font-size: 12px; selectable: true; }
                                 if !root.detail-is-image && !root.detail-is-code : Text { text: root.detail-content; font-size: 13px; color: root.detail-is-link ? root.c-accent : root.c-text; wrap: word-wrap; }
                                 if !root.detail-is-image && !root.detail-is-code && root.detail-is-link : TouchArea { clicked => { root.open-link(root.detail-id); } mouse-cursor: pointer; }

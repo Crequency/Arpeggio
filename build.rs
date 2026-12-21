@@ -10,10 +10,12 @@ fn main() {
     println!("cargo:rerun-if-changed=ui/i18n");
     println!("cargo:rerun-if-changed=ui");
     println!("cargo:rerun-if-changed=ui/assets/icon.ico");
+    println!("cargo:rerun-if-changed=ui/assets/app.manifest");
     #[cfg(windows)]
     {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("ui/assets/icon.ico");
+        res.set_manifest(include_str!("ui/assets/app.manifest"));
         res.set("ProductName", "Arpeggio");
         res.set("FileDescription", "Arpeggio clipboard manager");
         res.set("ProductVersion", env!("CARGO_PKG_VERSION"));
