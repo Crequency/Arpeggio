@@ -101,6 +101,7 @@ pub struct State {
     pub selected_id: i64,
     pub filter: usize,
     pub keyword: String,
+    pub emoji_keyword: String,
     pub page: i32,
     pub topmost: bool,
     pub prev_hwnd: isize,
@@ -519,6 +520,7 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
         }
         if s.settings.clear_search_on_show {
             s.keyword.clear();
+            s.emoji_keyword.clear();
         }
         if s.settings.scroll_top_on_show && !suppress {
             s.selected_id = -1;
@@ -540,6 +542,8 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     if clear_search {
         ui.set_search_text(SharedString::default());
     }
+    let main_kw = { st.lock().unwrap().keyword.clone() };
+    ui.set_search_text(SharedString::from(main_kw));
     // 先显示再定位 / 激活（与旧版一致：失焦隐藏由 focus watch 处理）。
     let _ = ui.window().show();
     let hwnd = platform::our_window();
@@ -961,7 +965,7 @@ fn fill_emoji(ui: &AppWindow, st: &Arc<Mutex<State>>) {
             s.emoji.clone(),
             s.emoji_cats.clone(),
             s.emoji_cat,
-            s.keyword.to_lowercase(),
+            s.emoji_keyword.to_lowercase(),
             s.settings.language.clone(),
             s.settings.extended_emoji,
             s.emoji_skin,
@@ -1490,9 +1494,12 @@ fn handle_key(ui: &AppWindow, st: &Arc<Mutex<State>>, key: &str) {
     }
 }
 fn close_settings_or_page(ui: &AppWindow, st: &Arc<Mutex<State>>) {
-    let mut s = st.lock().unwrap();
-    s.page = PAGE_MAIN;
-    drop(s);
+    let kw = {
+        let mut s = st.lock().unwrap();
+        s.page = PAGE_MAIN;
+        s.keyword.clone()
+    };
+    ui.set_search_text(SharedString::from(kw));
     ui.set_page(PAGE_MAIN);
     reload(ui, st);
     ui.invoke_focus_search();
@@ -1644,6 +1651,7 @@ pub fn run() -> anyhow::Result<()> {
         selected_id: -1,
         filter: 0,
         keyword: String::new(),
+        emoji_keyword: String::new(),
         page: PAGE_MAIN,
         topmost: false,
         prev_hwnd: 0,
@@ -1682,7 +1690,11 @@ pub fn run() -> anyhow::Result<()> {
             if let Some(ui) = weak.upgrade() {
                 let page = {
                     let mut s = st.lock().unwrap();
-                    s.keyword = text.to_string();
+                    if s.page == PAGE_EMOJI {
+                        s.emoji_keyword = text.to_string();
+                    } else {
+                        s.keyword = text.to_string();
+                    }
                     s.page
                 };
                 if page == PAGE_EMOJI {
@@ -1698,14 +1710,17 @@ pub fn run() -> anyhow::Result<()> {
         let st = st.clone();
         ui.on_clear_search(move || {
             if let Some(ui) = weak.upgrade() {
-                {
-                    st.lock().unwrap().keyword.clear();
-                }
-                ui.set_search_text(SharedString::default());
                 let page = {
-                    let s = st.lock().unwrap();
-                    s.page
+                    let mut s = st.lock().unwrap();
+                    let p = s.page;
+                    if p == PAGE_EMOJI {
+                        s.emoji_keyword.clear();
+                    } else {
+                        s.keyword.clear();
+                    }
+                    p
                 };
+                ui.set_search_text(SharedString::default());
                 if page == PAGE_EMOJI {
                     fill_emoji(&ui, &st);
                 } else {
@@ -1720,11 +1735,13 @@ pub fn run() -> anyhow::Result<()> {
         let st = st.clone();
         ui.on_filter_clicked(move |idx| {
             if let Some(ui) = weak.upgrade() {
-                {
+                let kw = {
                     let mut s = st.lock().unwrap();
                     s.filter = idx.clamp(0, 6) as usize;
                     s.page = PAGE_MAIN;
-                }
+                    s.keyword.clone()
+                };
+                ui.set_search_text(SharedString::from(kw));
                 ui.set_page(PAGE_MAIN);
                 ui.set_filter(idx.clamp(0, 6));
                 reload(&ui, &st);
@@ -1736,16 +1753,15 @@ pub fn run() -> anyhow::Result<()> {
         let st = st.clone();
         ui.on_emoji_clicked(move || {
             if let Some(ui) = weak.upgrade() {
-                let enabled = {
+                let (enabled, kw) = {
                     let mut s = st.lock().unwrap();
                     s.page = PAGE_EMOJI;
-                    s.keyword.clear();
-                    s.settings.emoji_enabled
+                    (s.settings.emoji_enabled, s.emoji_keyword.clone())
                 };
                 if !enabled {
                     return;
                 }
-                ui.set_search_text(SharedString::default());
+                ui.set_search_text(SharedString::from(kw));
                 ui.set_page(PAGE_EMOJI);
                 fill_emoji(&ui, &st);
             }
