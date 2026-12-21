@@ -9,6 +9,23 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+fn remove_image_with_thumb(path: &str) {
+    if path.is_empty() {
+        return;
+    }
+    let _ = fs::remove_file(path);
+    let _ = fs::remove_file(Path::new(path).with_extension("thumb.png"));
+}
+
+fn write_thumb_sidecar(image_path: &Path, content: &[u8]) {
+    if let Ok(img) = image::load_from_memory(content) {
+        let small = img.thumbnail(280, 280).to_rgba8();
+        if small.width() > 0 && small.height() > 0 {
+            let _ = small.save(image_path.with_extension("thumb.png"));
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipItem {
@@ -176,9 +193,7 @@ impl Repo {
 
     pub fn delete(&self, id: i64) -> Result<()> {
         if let Some(it) = self.get_item(id)? {
-            if !it.image_path.is_empty() {
-                let _ = fs::remove_file(&it.image_path);
-            }
+            remove_image_with_thumb(&it.image_path);
         }
         self.conn
             .execute("DELETE FROM clip_items WHERE id=?1", [id])?;
@@ -194,9 +209,7 @@ impl Repo {
             .filter_map(Result::ok)
             .collect();
         for p in paths {
-            if !p.is_empty() {
-                let _ = fs::remove_file(p);
-            }
+            remove_image_with_thumb(&p);
         }
         let n = self.conn.execute(
             "DELETE FROM clip_items WHERE pinned = 0 AND favorite = 0",
@@ -261,6 +274,7 @@ impl Repo {
             fs::create_dir_all(&self.images)?;
             let fp = self.images.join(format!("{hash}.png"));
             fs::write(&fp, &content)?;
+            write_thumb_sidecar(&fp, &content);
             (None, fp.to_string_lossy().to_string())
         } else if content.is_empty() {
             (None, String::new())

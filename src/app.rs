@@ -9,7 +9,7 @@ use crate::{AppTray, AppWindow, EmojiRow, ItemGroupView, ItemView, Palette};
 use serde::Deserialize;
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel, Weak};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -101,6 +101,13 @@ struct EmojiData {
     entries: Vec<EmojiEntry>,
 }
 
+#[derive(Clone)]
+struct ThumbJob {
+    id: i64,
+    path: String,
+    persist: bool,
+}
+
 pub struct State {
     pub paths: Paths,
     pub settings: Settings,
@@ -116,6 +123,10 @@ pub struct State {
     pub prev_hwnd: isize,
     pub hotkeys: Option<HotkeyService>,
     pub thumb_cache: HashMap<i64, (u32, u32, Vec<u8>)>,
+    pub thumb_pending: HashSet<i64>,
+    pub thumb_failed: HashSet<i64>,
+    pub thumb_order: VecDeque<i64>,
+    pub thumb_tx: Option<std::sync::mpsc::Sender<ThumbJob>>,
     pub emoji: Vec<EmojiEntry>,
     pub emoji_cats: Vec<String>,
     pub emoji_cat: usize,
@@ -175,6 +186,59 @@ fn is_image_file_name(name: &str) -> bool {
     .any(|ext| lower.ends_with(ext))
 }
 
+const THUMB_CACHE_MAX: usize = 160;
+
+/// 解码缩略图：优先读持久化的 {hash}.thumb.png，缺失时回退原图。
+/// 仅对程序管理的图片文件写 sidecar，避免污染用户外部文件。
+fn load_thumb_pixels(path: &str, persist_sidecar: bool) -> Option<(u32, u32, Vec<u8>)> {
+    let p = std::path::Path::new(path);
+    let thumb_path = p.with_extension("thumb.png");
+    let (img, from_thumb) = if thumb_path.exists() {
+        match image::open(&thumb_path) {
+            Ok(img) => (img, true),
+            Err(_) => (image::open(p).ok()?, false),
+        }
+    } else {
+        (image::open(p).ok()?, false)
+    };
+    let small = if from_thumb {
+        img.to_rgba8()
+    } else {
+        img.thumbnail(280, 280).to_rgba8()
+    };
+    let (w, h) = (small.width(), small.height());
+    if w == 0 || h == 0 {
+        return None;
+    }
+    if persist_sidecar && !from_thumb {
+        let _ = image::save_buffer(&thumb_path, small.as_raw(), w, h, image::ColorType::Rgba8);
+    }
+    Some((w, h, small.as_raw().clone()))
+}
+
+fn cache_put_thumb(
+    cache: &mut HashMap<i64, (u32, u32, Vec<u8>)>,
+    order: &mut VecDeque<i64>,
+    id: i64,
+    value: (u32, u32, Vec<u8>),
+) {
+    if cache.contains_key(&id) {
+        if let Some(pos) = order.iter().position(|x| *x == id) {
+            order.remove(pos);
+        }
+    }
+    cache.insert(id, value);
+    order.push_back(id);
+    while cache.len() > THUMB_CACHE_MAX {
+        let Some(old) = order.pop_front() else { break };
+        cache.remove(&old);
+    }
+}
+
+fn cache_put_thumb_state(s: &mut State, id: i64, value: (u32, u32, Vec<u8>)) {
+    cache_put_thumb(&mut s.thumb_cache, &mut s.thumb_order, id, value);
+}
+
 fn make_thumb(it: &ClipItem, cache: &mut HashMap<i64, (u32, u32, Vec<u8>)>) -> Image {
     if let Some((w, h, rgba)) = cache.get(&it.id) {
         return image_from_rgba(*w, *h, rgba);
@@ -182,18 +246,67 @@ fn make_thumb(it: &ClipItem, cache: &mut HashMap<i64, (u32, u32, Vec<u8>)>) -> I
     if it.kind != "image" || it.image_path.is_empty() {
         return Image::default();
     }
-    let img = match image::open(&it.image_path) {
-        Ok(img) => img,
-        Err(_) => return Image::default(),
-    };
-    let small = img.thumbnail(280, 280).to_rgba8();
-    let (w, h) = (small.width(), small.height());
-    if w == 0 || h == 0 {
+    let Some((w, h, raw)) = load_thumb_pixels(&it.image_path, true) else {
         return Image::default();
-    }
-    let raw = small.as_raw().clone();
+    };
     cache.insert(it.id, (w, h, raw.clone()));
     image_from_rgba(w, h, &raw)
+}
+
+fn spawn_thumb_worker(
+    rx: std::sync::mpsc::Receiver<ThumbJob>,
+    weak: Weak<AppWindow>,
+    st: Arc<Mutex<State>>,
+) {
+    std::thread::spawn(move || {
+        platform::lower_current_thread_priority();
+        while let Ok(first) = rx.recv() {
+            let mut jobs = vec![first];
+            while jobs.len() < 4 {
+                match rx.try_recv() {
+                    Ok(j) => jobs.push(j),
+                    Err(_) => break,
+                }
+            }
+            let mut results = Vec::new();
+            let mut failed = Vec::new();
+            for job in &jobs {
+                if let Some(v) = load_thumb_pixels(&job.path, job.persist) {
+                    results.push((job.id, v));
+                } else {
+                    failed.push(job.id);
+                }
+            }
+            if !results.is_empty() {
+                let mut s = st.lock().unwrap();
+                for job in &jobs {
+                    s.thumb_pending.remove(&job.id);
+                }
+                for id in failed {
+                    s.thumb_failed.insert(id);
+                }
+                for (id, v) in results {
+                    cache_put_thumb_state(&mut s, id, v);
+                }
+                drop(s);
+                let weak2 = weak.clone();
+                let st2 = st.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak2.upgrade() {
+                        render_items(&ui, &st2);
+                    }
+                });
+            } else {
+                let mut s = st.lock().unwrap();
+                for job in &jobs {
+                    s.thumb_pending.remove(&job.id);
+                }
+                for id in failed {
+                    s.thumb_failed.insert(id);
+                }
+            }
+        }
+    });
 }
 
 fn make_view(
@@ -303,14 +416,6 @@ fn render_items(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let items_for_views = s.items.clone();
     let group_kinds = compute_group_kinds(&items_for_views);
     let mut views = Vec::with_capacity(items_for_views.len());
-    let mut thumb_budget: usize = if std::env::var("ARPEGGIO_NO_THUMBS")
-        .map(|v| !v.is_empty())
-        .unwrap_or(false)
-    {
-        0
-    } else {
-        8
-    };
     // 单图片文件：读取解密后的文件路径并生成缩略图（每轮最多 4 个，避免首屏解密放大）
     if std::env::var("ARPEGGIO_NO_THUMBS")
         .map(|v| v.is_empty())
@@ -333,13 +438,9 @@ fn render_items(ui: &AppWindow, st: &Arc<Mutex<State>>) {
             if let Some(data) = content {
                 if let Ok(text) = String::from_utf8(data) {
                     if let Some(path) = text.lines().next() {
-                        if let Ok(img) = image::open(path.trim()) {
-                            let small = img.thumbnail(280, 280).to_rgba8();
-                            let (w, h) = (small.width(), small.height());
-                            if w > 0 && h > 0 {
-                                s.thumb_cache.insert(it.id, (w, h, small.as_raw().clone()));
-                                file_budget -= 1;
-                            }
+                        if let Some(v) = load_thumb_pixels(path.trim(), false) {
+                            cache_put_thumb_state(&mut s, it.id, v);
+                            file_budget -= 1;
                         }
                     }
                 }
@@ -347,10 +448,28 @@ fn render_items(ui: &AppWindow, st: &Arc<Mutex<State>>) {
         }
     }
     for (idx, it) in items_for_views.iter().enumerate() {
-        let cached = s.thumb_cache.contains_key(&it.id);
-        let allow = cached || thumb_budget > 0;
-        if allow && !cached {
-            thumb_budget -= 1;
+        let mut allow = s.thumb_cache.contains_key(&it.id);
+        if it.kind == "image" && !allow {
+            // 只为当前实例管理的图片目录写 sidecar；数据库里可能引用外部的历史图片路径。
+            let persist =
+                std::path::Path::new(&it.image_path).parent() == Some(s.paths.images.as_path());
+            let sidecar = std::path::Path::new(&it.image_path).with_extension("thumb.png");
+            if persist && sidecar.exists() {
+                if let Some(v) = load_thumb_pixels(&it.image_path, true) {
+                    cache_put_thumb_state(&mut s, it.id, v);
+                    allow = true;
+                }
+            }
+            if !allow && !s.thumb_failed.contains(&it.id) && !s.thumb_pending.contains(&it.id) {
+                s.thumb_pending.insert(it.id);
+                if let Some(tx) = &s.thumb_tx {
+                    let _ = tx.send(ThumbJob {
+                        id: it.id,
+                        path: it.image_path.clone(),
+                        persist,
+                    });
+                }
+            }
         }
         let ms = s.multi.contains(&it.id);
         views.push(make_view(
@@ -1845,6 +1964,10 @@ pub fn run() -> anyhow::Result<()> {
         prev_hwnd: 0,
         hotkeys: None,
         thumb_cache: HashMap::new(),
+        thumb_pending: HashSet::new(),
+        thumb_failed: HashSet::new(),
+        thumb_order: VecDeque::new(),
+        thumb_tx: None,
         emoji: emoji_data.entries,
         emoji_cats: emoji_data.cats,
         emoji_cat: 0,
@@ -1865,6 +1988,12 @@ pub fn run() -> anyhow::Result<()> {
         enter_anim: false,
         enter_done: false,
     }));
+
+    {
+        let (tx, rx) = std::sync::mpsc::channel::<ThumbJob>();
+        st.lock().unwrap().thumb_tx = Some(tx);
+        spawn_thumb_worker(rx, ui.as_weak(), st.clone());
+    }
 
     fill_settings_ui(&ui, &settings, &paths);
     ui.set_page(PAGE_MAIN);
@@ -2258,9 +2387,10 @@ pub fn run() -> anyhow::Result<()> {
         ui.on_window_drag_start(move || {
             if weak.upgrade().is_some() {
                 let hwnd = platform::our_window();
-                let cur = platform::get_cursor_pos();
-                if let Some(org) = platform::window_origin(hwnd) {
-                    st.lock().unwrap().drag_start = Some((cur, org));
+                // 交给系统 HTCAPTION 拖动循环：更平滑，并保留 Windows 的吸附/多显示器行为。
+                platform::begin_window_drag(hwnd);
+                if st.lock().unwrap().settings.window_position == "remember" {
+                    st.lock().unwrap().last_window_pos = platform::window_origin(hwnd);
                 }
             }
         });

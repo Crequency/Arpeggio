@@ -3,12 +3,15 @@
 
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
-use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::keybd_event;
+use windows_sys::Win32::System::Threading::{
+    AttachThreadInput, GetCurrentThread, GetCurrentThreadId, SetThreadPriority,
+    THREAD_PRIORITY_BELOW_NORMAL,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{keybd_event, ReleaseCapture};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, EnumWindows, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
-    GetWindowTextW, GetWindowThreadProcessId, SetForegroundWindow, SetWindowPos, ShowWindow,
-    SW_SHOW,
+    GetWindowTextW, GetWindowThreadProcessId, SendMessageW, SetForegroundWindow, SetWindowPos,
+    ShowWindow, HTCAPTION, SW_SHOW, WM_NCLBUTTONDOWN,
 };
 
 pub fn foreground_hwnd() -> isize {
@@ -328,5 +331,23 @@ pub fn apply_window_chrome(hwnd: isize) {
         };
         let _ =
             windows_sys::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea(hwnd as HWND, &margins);
+    }
+}
+
+/// 让 Windows 自己接管窗口拖动，避免 Slint 事件循环里每帧 SetWindowPos 造成卡顿。
+pub fn begin_window_drag(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    unsafe {
+        ReleaseCapture();
+        SendMessageW(hwnd as HWND, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+    }
+}
+
+/// 后台缩略图线程降优先级，避免大批图片解码抢占 UI/用户前台程序。
+pub fn lower_current_thread_priority() {
+    unsafe {
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     }
 }
