@@ -1118,7 +1118,9 @@ export component AppWindow inherits Window {
         if root.confirm-visible : Rectangle {
             width: 100%; height: 100%;
             background: #00000066;
+            TouchArea { clicked => { root.confirm-cancel(); } }
             Rectangle {
+                TouchArea { }
                 x: (parent.width - 360px) / 2; y: (parent.height - 190px) / 2;
                 width: 360px; height: 190px;
                 background: root.c-elev; border-radius: 8px; border-width: 1px; border-color: root.c-border;
@@ -1146,7 +1148,9 @@ export component AppWindow inherits Window {
             visible: root.note-visible;
             width: 100%; height: 100%;
             background: #00000066;
+            TouchArea { clicked => { root.note-cancel(); } }
             Rectangle {
+                TouchArea { }
                 x: (parent.width - 400px) / 2; y: (parent.height - 170px) / 2;
                 width: 400px; height: 170px;
                 background: root.c-elev; border-radius: 8px; border-width: 1px; border-color: root.c-border;
