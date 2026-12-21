@@ -259,3 +259,48 @@ pub fn set_taskbar_visible(hwnd: isize, show: bool) {
         }
     }
 }
+
+/// Windows 原生“另存为”对话框。filters 传 [(描述, 通配符)]；用户取消返回 None。
+pub fn save_file_dialog(
+    default_name: &str,
+    filters: &[(&str, &str)],
+    def_ext: &str,
+    title: &str,
+) -> Option<std::path::PathBuf> {
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        GetSaveFileNameW, OFN_EXPLORER, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
+        OPENFILENAMEW,
+    };
+    let mut buf: Vec<u16> = default_name
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut filt: Vec<u16> = Vec::new();
+    for (desc, pat) in filters {
+        filt.extend(desc.encode_utf16());
+        filt.push(0);
+        filt.extend(pat.encode_utf16());
+        filt.push(0);
+    }
+    filt.push(0);
+    let ext: Vec<u16> = def_ext.encode_utf16().chain(std::iter::once(0)).collect();
+    let ttl: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut ofn = OPENFILENAMEW::default();
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = our_window() as HWND;
+    ofn.lpstrFilter = filt.as_ptr();
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = buf.as_mut_ptr();
+    ofn.nMaxFile = buf.len() as u32;
+    ofn.lpstrDefExt = ext.as_ptr();
+    ofn.lpstrTitle = ttl.as_ptr();
+    ofn.Flags = OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    let ok = unsafe { GetSaveFileNameW(&mut ofn) };
+    if ok == 0 {
+        return None;
+    }
+    let len = buf.iter().position(|&x| x == 0).unwrap_or(buf.len());
+    Some(std::path::PathBuf::from(String::from_utf16_lossy(
+        &buf[..len],
+    )))
+}

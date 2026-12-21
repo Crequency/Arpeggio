@@ -4,7 +4,22 @@ use chrono::Local;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[allow(dead_code)]
 pub fn export(root: &Path) -> anyhow::Result<PathBuf> {
+    let bytes = package(root)?;
+    let now = Local::now();
+    let stamp = now.format("%Y%m%d-%H%M%S").to_string();
+    let out = root.join(format!("Arpeggio-diag-{stamp}.zip"));
+    fs::write(&out, bytes)?;
+    Ok(out)
+}
+
+pub fn export_to(root: &Path, out: &Path) -> anyhow::Result<()> {
+    fs::write(out, package(root)?)?;
+    Ok(())
+}
+
+fn package(root: &Path) -> anyhow::Result<Vec<u8>> {
     let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
     let settings = root.join("settings.json");
     if let Ok(data) = fs::read(&settings) {
@@ -44,11 +59,7 @@ pub fn export(root: &Path) -> anyhow::Result<PathBuf> {
     entries.push(("sysinfo.txt".into(), info.into_bytes()));
 
     let now = Local::now();
-    let stamp = now.format("%Y%m%d-%H%M%S").to_string();
-    let out = root.join(format!("Arpeggio-diag-{stamp}.zip"));
-    let bytes = build_zip(&entries, now);
-    fs::write(&out, bytes)?;
-    Ok(out)
+    Ok(build_zip(&entries, now))
 }
 
 fn crc32(data: &[u8]) -> u32 {

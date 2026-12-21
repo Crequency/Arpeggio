@@ -288,6 +288,8 @@ export component AppWindow inherits Window {
     in-out property <bool> ctx-multi: false;
     in-out property <bool> ctx-pinned: false;
     in-out property <length> main-scroll-y: 0px;
+    in-out property <length> main-viewport-height: 0px;
+    callback item-layout(int, length, length);
     in-out property <bool> show-back-top: false;
     in-out property <string> update-status: "";
     in-out property <bool> update-has-new: false;
@@ -550,6 +552,7 @@ export component AppWindow inherits Window {
                         if !root.loading && root.items.length > 0 : ScrollView {
                             width: 100%; height: 100%;
                             content-y <=> root.main-scroll-y;
+                            changed height => { root.main-viewport-height = self.height; }
                             changed content-y => {
                                 root.show-back-top = self.content-y < -200px;
                                 if root.page == 0 && self.content-height > self.height
@@ -565,6 +568,8 @@ export component AppWindow inherits Window {
                                     width: item.group-kind == "image" ? 108px : root.width - 16px;
                                     height: item.group-kind == "image" ? 138px : (item.group-kind == "text" ? 52px : item.row-height);
                                     background: transparent;
+                                    changed y => { root.item-layout(item.id, self.y, self.height); }
+                                    changed height => { root.item-layout(item.id, self.y, self.height); }
                                     if item.group-kind == "single" : Rectangle {
                                         width: 100%; height: 100%;
                                         background: item.id == root.selected-id ? root.c-active : (item.multi-selected ? root.c-hover : (row-ta.has-hover ? root.c-hover : transparent));

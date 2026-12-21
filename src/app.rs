@@ -19,6 +19,7 @@ const PAGE_EMOJI: i32 = 1;
 const PAGE_SETTINGS: i32 = 2;
 
 static WINDOW_VISIBLE: AtomicBool = AtomicBool::new(false);
+static DIALOG_OPEN: AtomicBool = AtomicBool::new(false);
 static UPDATE_CHECKING: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
@@ -121,6 +122,7 @@ pub struct State {
     pub space_token: u64,
     pub click_token: u64,
     pub skip_next_show_reset: bool,
+    pub item_geom: HashMap<i64, (f32, f32)>,
 }
 
 fn filter_kind(filter: usize) -> (String, bool) {
@@ -981,6 +983,21 @@ fn fill_emoji(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     ui.set_emoji_skin(skin as i32);
 }
 
+fn choose_save_path(
+    ui: &AppWindow,
+    default_name: &str,
+    filters: &[(&str, &str)],
+    ext: &str,
+    title: &str,
+) -> Option<std::path::PathBuf> {
+    DIALOG_OPEN.store(true, Ordering::SeqCst);
+    let path = platform::save_file_dialog(default_name, filters, ext, title);
+    DIALOG_OPEN.store(false, Ordering::SeqCst);
+    platform::activate_window(platform::our_window());
+    ui.invoke_focus_search();
+    path
+}
+
 fn export_json(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let (items, root) = {
         let s = st.lock().unwrap();
@@ -1004,10 +1021,19 @@ fn export_json(ui: &AppWindow, st: &Arc<Mutex<State>>) {
             })
         })
         .collect();
-    let file = root.join(format!(
+    let default_file = root.join(format!(
         "arpeggio-export-{}.json",
         chrono::Local::now().format("%Y%m%d-%H%M%S")
     ));
+    let Some(file) = choose_save_path(
+        ui,
+        &default_file.to_string_lossy(),
+        &[("JSON", "*.json"), ("All files", "*.*")],
+        "json",
+        "导出 JSON",
+    ) else {
+        return;
+    };
     match std::fs::write(
         &file,
         serde_json::to_string_pretty(&arr).unwrap_or_default(),
@@ -1090,8 +1116,21 @@ fn export_diagnostics(ui: &AppWindow, st: &Arc<Mutex<State>>) {
         let s = st.lock().unwrap();
         (s.paths.root.clone(), s.settings.language.clone())
     };
-    match crate::diagnostics::export(&root) {
-        Ok(path) => show_toast(
+    let default_file = root.join(format!(
+        "Arpeggio-diag-{}.zip",
+        chrono::Local::now().format("%Y%m%d-%H%M%S")
+    ));
+    let Some(path) = choose_save_path(
+        ui,
+        &default_file.to_string_lossy(),
+        &[("ZIP", "*.zip"), ("All files", "*.*")],
+        "zip",
+        "导出诊断包",
+    ) else {
+        return;
+    };
+    match crate::diagnostics::export_to(&root, &path) {
+        Ok(()) => show_toast(
             ui,
             &crate::i18n::diag_ok(&lang, &path.display().to_string()),
         ),
@@ -1172,6 +1211,26 @@ fn check_latest_release() -> Result<Option<(String, String)>, String> {
     } else {
         Ok(None)
     }
+}
+
+fn ensure_selected_visible(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
+    let geom = { st.lock().unwrap().item_geom.get(&id).copied() };
+    let (Some((y, h)), vh) = (geom, ui.get_main_viewport_height()) else {
+        return;
+    };
+    if vh <= 0.0 {
+        return;
+    }
+    let top = -ui.get_main_scroll_y();
+    let bottom = top + vh;
+    let new_top = if y < top {
+        y
+    } else if y + h > bottom {
+        y + h - vh
+    } else {
+        return;
+    };
+    ui.set_main_scroll_y(-new_top.max(0.0));
 }
 
 fn handle_key(ui: &AppWindow, st: &Arc<Mutex<State>>, key: &str) {
@@ -1281,6 +1340,7 @@ fn handle_key(ui: &AppWindow, st: &Arc<Mutex<State>>, key: &str) {
             let id = s.selected_id;
             drop(s);
             ui.set_selected_id(id as i32);
+            ensure_selected_visible(ui, st, id);
         }
         "enter" => {
             let page = { st.lock().unwrap().page };
@@ -1566,6 +1626,7 @@ pub fn run() -> anyhow::Result<()> {
         space_token: 0,
         click_token: 0,
         skip_next_show_reset: false,
+        item_geom: HashMap::new(),
     }));
 
     fill_settings_ui(&ui, &settings, &paths);
@@ -1988,6 +2049,12 @@ pub fn run() -> anyhow::Result<()> {
         });
     }
     {
+        let st = st.clone();
+        ui.on_item_layout(move |id, y, h| {
+            st.lock().unwrap().item_geom.insert(id as i64, (y, h));
+        });
+    }
+    {
         let weak = ui.as_weak();
         let st = st.clone();
         ui.on_item_clicked(move |id| {
@@ -2084,7 +2151,16 @@ pub fn run() -> anyhow::Result<()> {
                         "Arpeggio-{}.png",
                         chrono::Local::now().format("%Y%m%d-%H%M%S")
                     );
-                    let fp = dir.join(name);
+                    let default_file = dir.join(name);
+                    let Some(fp) = choose_save_path(
+                        &ui,
+                        &default_file.to_string_lossy(),
+                        &[("PNG", "*.png"), ("All files", "*.*")],
+                        "png",
+                        "保存图片",
+                    ) else {
+                        return;
+                    };
                     let lang = { st.lock().unwrap().settings.language.clone() };
                     match std::fs::write(&fp, &data) {
                         Ok(_) => show_toast(
@@ -2392,7 +2468,7 @@ pub fn run() -> anyhow::Result<()> {
                 let no_autohide = std::env::var("ARPEGGIO_NO_AUTOHIDE")
                     .map(|v| !v.is_empty())
                     .unwrap_or(false);
-                if topmost || no_autohide {
+                if topmost || no_autohide || DIALOG_OPEN.load(Ordering::SeqCst) {
                     away = 0;
                     continue;
                 }
