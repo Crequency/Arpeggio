@@ -372,6 +372,7 @@ fn make_view(
         has_note: !it.note.is_empty(),
         thumb,
         row_height,
+        card_width: 108.0,
         group_kind: group_kind.to_string().into(),
         meta_short: meta_short.into(),
         enter_anim,
@@ -406,6 +407,27 @@ fn compute_group_kinds(items: &[ClipItem]) -> Vec<&'static str> {
         i = j;
     }
     out
+}
+
+fn image_grid_layout(n: usize) -> (usize, f32) {
+    const AVAIL: f32 = 678.0;
+    const GAP: f32 = 8.0;
+    let mut best = (n.clamp(1, 6), 108.0f32);
+    let mut best_score = f32::MAX;
+    for cols in 2..=10usize {
+        let card_w = (AVAIL - GAP * (cols - 1) as f32) / cols as f32;
+        if !(76.0..=180.0).contains(&card_w) {
+            continue;
+        }
+        let rows = (n + cols - 1) / cols;
+        let empty = rows * cols - n;
+        let score = (card_w - 118.0).abs() / 118.0 + empty as f32 * 0.35;
+        if score < best_score {
+            best_score = score;
+            best = (cols, card_w);
+        }
+    }
+    best
 }
 
 fn render_items(ui: &AppWindow, st: &Arc<Mutex<State>>) {
@@ -520,18 +542,32 @@ fn render_items(ui: &AppWindow, st: &Arc<Mutex<State>>) {
             "image" => "images",
             _ => "texts",
         };
+        let (cols, card_w) = if kind == "images" {
+            image_grid_layout(n)
+        } else {
+            (1, 108.0f32)
+        };
         let height = match kind {
             "texts" => n as f32 * 52.0,
             "images" => {
-                let rows = (n + 4) / 5;
-                rows as f32 * 142.0 - 4.0
+                let rows = (n + cols - 1) / cols;
+                let ch = card_w + 30.0;
+                rows as f32 * ch + rows.saturating_sub(1) as f32 * 8.0
             }
             _ => views[gi].row_height,
         };
+        let mut group_items = views[gi..gj].to_vec();
+        if kind == "images" {
+            for it in &mut group_items {
+                it.card_width = card_w;
+            }
+        }
         groups.push(ItemGroupView {
             kind: kind.into(),
             height,
-            items: ModelRc::new(VecModel::from(views[gi..gj].to_vec())),
+            cols: cols as i32,
+            card_width: card_w,
+            items: ModelRc::new(VecModel::from(group_items)),
         });
         gi = gj;
     }
@@ -550,13 +586,15 @@ fn render_items(ui: &AppWindow, st: &Arc<Mutex<State>>) {
                 gy += n as f32 * 52.0 + 8.0;
             }
             "images" => {
+                let cols = (g.cols.max(1)) as usize;
+                let ch = g.card_width + 30.0;
                 for k in 0..n {
                     if let Some(it) = g.items.row_data(k) {
-                        geom.insert(it.id as i64, (gy + (k / 5) as f32 * 142.0, 138.0));
+                        geom.insert(it.id as i64, (gy + (k / cols) as f32 * (ch + 8.0), ch));
                     }
                 }
-                let rows = (n + 4) / 5;
-                gy += rows as f32 * 138.0 + rows.saturating_sub(1) as f32 * 4.0 + 8.0;
+                let rows = (n + cols - 1) / cols;
+                gy += rows as f32 * ch + rows.saturating_sub(1) as f32 * 8.0 + 8.0;
             }
             _ => {
                 if let Some(it) = g.items.row_data(0) {
@@ -2387,25 +2425,34 @@ pub fn run() -> anyhow::Result<()> {
         ui.on_window_drag_start(move || {
             if weak.upgrade().is_some() {
                 let hwnd = platform::our_window();
-                // 交给系统 HTCAPTION 拖动循环：更平滑，并保留 Windows 的吸附/多显示器行为。
-                platform::begin_window_drag(hwnd);
-                if st.lock().unwrap().settings.window_position == "remember" {
-                    st.lock().unwrap().last_window_pos = platform::window_origin(hwnd);
+                let cur = platform::get_cursor_pos();
+                let Some(org) = platform::window_origin(hwnd) else {
+                    return;
+                };
+                {
+                    let mut s = st.lock().unwrap();
+                    if s.drag_start.is_some() {
+                        return;
+                    }
+                    s.drag_start = Some((cur, org));
                 }
-            }
-        });
-    }
-    {
-        let weak = ui.as_weak();
-        let st = st.clone();
-        ui.on_window_drag_move(move || {
-            if weak.upgrade().is_some() {
-                let info = { st.lock().unwrap().drag_start };
-                if let Some(((cx0, cy0), (wx0, wy0))) = info {
-                    let hwnd = platform::our_window();
-                    let (cx, cy) = platform::get_cursor_pos();
-                    platform::move_window(hwnd, wx0 + (cx - cx0), wy0 + (cy - cy0));
-                }
+                let st2 = st.clone();
+                // 不阻塞 Slint 事件循环：后台按 120Hz 读取鼠标位置移动窗口，松开左键自然结束。
+                std::thread::spawn(move || {
+                    loop {
+                        std::thread::sleep(Duration::from_millis(8));
+                        if !platform::left_mouse_down() {
+                            break;
+                        }
+                        let (cx, cy) = platform::get_cursor_pos();
+                        platform::move_window(hwnd, org.0 + (cx - cur.0), org.1 + (cy - cur.1));
+                    }
+                    let mut s = st2.lock().unwrap();
+                    s.drag_start = None;
+                    if s.settings.window_position == "remember" {
+                        s.last_window_pos = platform::window_origin(hwnd);
+                    }
+                });
             }
         });
     }

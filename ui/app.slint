@@ -34,6 +34,7 @@ export struct ItemView {
     has-note: bool,
     thumb: image,
     row-height: length,
+    card-width: length,
     group-kind: string,
     meta-short: string,
     enter-anim: bool,
@@ -44,6 +45,8 @@ export struct ItemView {
 export struct ItemGroupView {
     kind: string,
     height: length,
+    cols: int,
+    card-width: length,
     items: [ItemView],
 }
 export component AppTray inherits SystemTrayIcon {
@@ -166,7 +169,7 @@ component GroupImageCard inherits Rectangle {
     in property <bool> selected: false;
     in property <bool> multi: false;
     property <bool> ctrlheld: false;
-    width: 108px; height: 138px; border-radius: 8px; border-width: 1px; clip: true;
+    width: root.item.card-width; height: root.item.card-width + 30px; border-radius: 8px; border-width: 1px; clip: true;
     border-color: (root.selected || root.multi) ? Palette.accent : (ta.has-hover ? Palette.accent : Palette.border);
     background: (root.selected || root.multi) ? Palette.active : Palette.elev;
     callback clicked();
@@ -187,12 +190,12 @@ component GroupImageCard inherits Rectangle {
         double-clicked => { root.double-clicked(); }
         mouse-cursor: pointer;
     }
-    Rectangle { y: 0; width: 100%; height: 108px; background: Palette.bg; clip: true;
+    Rectangle { y: 0; width: 100%; height: root.item.card-width; background: Palette.bg; clip: true;
         Image { width: 100%; height: 100%; image-rendering: smooth; source: root.item.thumb; }
     }
-    Text { y: 111px; x: 6px; width: parent.width - 12px; text: root.item.meta-short; font-size: 10px; color: Palette.muted; overflow: elide; }
+    Text { y: root.item.card-width + 3px; x: 6px; width: parent.width - 12px; text: root.item.meta-short; font-size: 10px; color: Palette.muted; overflow: elide; }
     if root.selected || root.multi || ta.has-hover : HorizontalLayout {
-        x: 27px; y: 4px; width: 77px; height: 25px; spacing: 1px;
+        x: parent.width - 82px; y: 4px; width: 77px; height: 25px; spacing: 1px;
         ActionButton { icon: @image-url("icons/download.svg"); clicked => { root.save(); } }
         ActionButton { icon: @image-url("icons/copy.svg"); clicked => { root.copy(); } }
         ActionButton { icon: @image-url("icons/trash-2.svg"); clicked => { root.delete(); } }
@@ -663,7 +666,7 @@ width: 100%; height: 100%;
                                         width: 100%; height: 100%;
                                         FlexboxLayout {
                                             width: 100%; height: 100%;
-                                            spacing-horizontal: 8px; spacing-vertical: 4px;
+                                            spacing-horizontal: 8px; spacing-vertical: 8px;
                                     for item in group.items : GroupImageCard {
                                         item: item;
                                         selected: item.id == root.selected-id;
