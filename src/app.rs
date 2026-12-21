@@ -20,6 +20,8 @@ const PAGE_SETTINGS: i32 = 2;
 
 static WINDOW_VISIBLE: AtomicBool = AtomicBool::new(false);
 static DEV_MODE: AtomicBool = AtomicBool::new(false);
+static THUMB_RENDER_SCHEDULED: AtomicBool = AtomicBool::new(false);
+static LIST_LOADING_MORE: AtomicBool = AtomicBool::new(false);
 
 pub fn enable_dev_mode() {
     DEV_MODE.store(true, Ordering::SeqCst);
@@ -307,13 +309,23 @@ fn spawn_thumb_worker(
             }
             let mut results = Vec::new();
             let mut failed = Vec::new();
-            for job in &jobs {
-                if let Some(v) = load_thumb_pixels(&job.path, job.persist) {
-                    results.push((job.id, v));
-                } else {
-                    failed.push(job.id);
+            // 一批最多 4 张图，并行解码（均继承 worker 的 BelowNormal 优先级）。
+            std::thread::scope(|scope| {
+                let handles: Vec<_> = jobs
+                    .iter()
+                    .map(|job| {
+                        let path = job.path.as_str();
+                        let persist = job.persist;
+                        scope.spawn(move || load_thumb_pixels(path, persist))
+                    })
+                    .collect();
+                for (job, handle) in jobs.iter().zip(handles) {
+                    match handle.join() {
+                        Ok(Some(v)) => results.push((job.id, v)),
+                        _ => failed.push(job.id),
+                    }
                 }
-            }
+            });
             if !results.is_empty() {
                 let mut s = st.lock().unwrap();
                 for job in &jobs {
@@ -326,13 +338,21 @@ fn spawn_thumb_worker(
                     cache_put_thumb_state(&mut s, id, v);
                 }
                 drop(s);
-                let weak2 = weak.clone();
-                let st2 = st.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = weak2.upgrade() {
-                        render_items(&ui, &st2);
+                // 一批解码完成恰好已经有一次待处理的 UI 刷新时，不重复排队。
+                if !THUMB_RENDER_SCHEDULED.swap(true, Ordering::AcqRel) {
+                    let weak2 = weak.clone();
+                    let st2 = st.clone();
+                    if slint::invoke_from_event_loop(move || {
+                        THUMB_RENDER_SCHEDULED.store(false, Ordering::Release);
+                        if let Some(ui) = weak2.upgrade() {
+                            render_items(&ui, &st2);
+                        }
+                    })
+                    .is_err()
+                    {
+                        THUMB_RENDER_SCHEDULED.store(false, Ordering::Release);
                     }
-                });
+                }
             } else {
                 let mut s = st.lock().unwrap();
                 for job in &jobs {
@@ -713,7 +733,19 @@ fn reload(ui: &AppWindow, st: &Arc<Mutex<State>>) {
 }
 
 /// 追加下一页（滚动到距底部 1/4 时由 Slint 的 list-near-end 回调触发）。
+struct LoadMoreGuard;
+impl Drop for LoadMoreGuard {
+    fn drop(&mut self) {
+        LIST_LOADING_MORE.store(false, Ordering::SeqCst);
+    }
+}
+
 fn load_more(ui: &AppWindow, st: &Arc<Mutex<State>>) {
+    // 滚动到底的一次回调里可能因为 content-height 改变再次回调；禁止重入与级联加载。
+    if LIST_LOADING_MORE.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let _load_more_guard = LoadMoreGuard;
     let (filter, keyword, offset, total) = {
         let s = st.lock().unwrap();
         (s.filter, s.keyword.clone(), s.items.len(), s.total)
@@ -1216,12 +1248,29 @@ fn details_for(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
             &lang,
             content.len(),
         )));
-        if let Some(img) = image_from_png(&content, 900) {
+        // 先用已有的列表缩略图立刻顶上，再在后台解码 900px 详情预览；小图不放大。
+        let initial = THUMB_VIEW_CACHE.with(|cache| cache.borrow().get(&id).cloned());
+        if let Some(img) = initial {
             ui.set_detail_image(img);
             ui.set_detail_is_image(true);
         } else {
             ui.set_detail_is_image(false);
         }
+        let weak = ui.as_weak();
+        let expected = id as i32;
+        std::thread::spawn(move || {
+            platform::lower_current_thread_priority();
+            if let Some((w, h, raw)) = decode_image_rgba(&content, 900) {
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak.upgrade() {
+                        if ui.get_detail_visible() && ui.get_detail_id() == expected {
+                            ui.set_detail_image(image_from_rgba(w, h, &raw));
+                            ui.set_detail_is_image(true);
+                        }
+                    }
+                });
+            }
+        });
     } else {
         let text = String::from_utf8_lossy(&content).to_string();
         // 旧版：单图片文件在详情里也显示图片预览。

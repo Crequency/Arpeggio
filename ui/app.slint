@@ -200,7 +200,7 @@ component GroupImageCard inherits Rectangle {
         mouse-cursor: pointer;
     }
     Rectangle { y: 0; width: 100%; height: root.item.card-width; background: Palette.bg; clip: true;
-        Image { width: 100%; height: 100%; image-rendering: smooth; source: root.item.thumb; }
+        Image { width: 100%; height: 100%; image-fit: cover; image-rendering: smooth; source: root.item.thumb; }
     }
     Text { y: root.item.card-width + 3px; x: 6px; width: parent.width - 12px; text: root.item.meta-short; font-size: 10px; color: Palette.muted; overflow: elide; }
     if root.selected || root.multi || ta.has-hover : HorizontalLayout {
@@ -613,13 +613,13 @@ export component AppWindow inherits Window {
                             changed content-y => {
                                 root.show-back-top = self.content-y < -200px;
                                 if root.page == 0 && self.content-height > self.height
-                                    && (self.content-height + self.content-y - self.height) < self.content-height / 4 {
+                                    && (self.content-height + self.content-y - self.height) < 360px {
                                     root.list-near-end();
                                 }
                             }
                             for group[index] in root.groups : Rectangle {
                                 width: root.width;
-                                height: group.height + 8px;
+                                height: group.height + (index == 0 ? 16px : 8px);
                                 background: transparent;
                                     opacity: group.items[0].enter-anim ? 0 : 1;
                                     animate opacity { duration: 180ms; easing: ease-out; delay: group.items[0].enter-delay * 1ms; }
@@ -673,7 +673,7 @@ width: 100%; height: 100%;
                                             if item.image-thumb : Rectangle {
                                                 height: 90px; horizontal-stretch: 1;
                                                 Rectangle { x: 0; y: 0; width: 140px; height: 90px; border-radius: 4px; background: root.c-elev; clip: true;
-                                                    Image { width: 100%; height: 100%; image-rendering: smooth; source: item.thumb; }
+                                                    Image { width: 100%; height: 100%; image-fit: cover; image-rendering: smooth; source: item.thumb; }
                                                     if item.is-file : Rectangle { y: 64px; width: 100%; height: 26px; background: #00000088;
                                                         Text { text: item.preview; x: 6px; width: parent.width - 12px; height: 100%; vertical-alignment: center; font-size: 10px; color: #ffffff; overflow: elide; }
                                                     }
