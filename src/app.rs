@@ -797,6 +797,8 @@ fn details_for(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
             s.settings.is_dark(),
         )
     };
+    ui.set_detail_id(id as i32);
+    ui.set_detail_is_link(kind == "link");
     if kind == "image" {
         ui.set_detail_is_code(false);
         ui.set_detail_content(SharedString::from(crate::i18n::image_detail(

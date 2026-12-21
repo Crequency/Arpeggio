@@ -337,6 +337,8 @@ export component AppWindow inherits Window {
     in-out property <bool> detail-visible: false;
     in-out property <bool> detail-is-image: false;
     in-out property <bool> detail-is-code: false;
+    in-out property <bool> detail-is-link: false;
+    in-out property <int> detail-id: -1;
     in-out property <image> detail-image;
     in-out property <styled-text> detail-styled;
     in-out property <string> detail-meta: "";
@@ -1030,8 +1032,9 @@ export component AppWindow inherits Window {
         // ============ DETAIL OVERLAY ============
         if root.detail-visible : Rectangle {
             width: 100%; height: 100%;
-            Rectangle { width: 100%; height: 100%; background: #00000066; }
+            Rectangle { width: 100%; height: 100%; background: #00000066; TouchArea { clicked => { root.key-action("escape"); } } }
             Rectangle {
+                TouchArea { }
                 x: 36px; y: 70px; width: parent.width - 72px; height: parent.height - 140px;
                 background: root.c-elev; border-radius: 8px; border-width: 1px; border-color: root.c-border; clip: true;
                 VerticalLayout {
@@ -1040,6 +1043,7 @@ export component AppWindow inherits Window {
                         height: 42px;
                         Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: root.c-border; }
                         Text { text: @tr("详情"); x: 14px; y: 0; height: 100%; vertical-alignment: center; font-size: 14px; font-weight: 600; color: root.c-text; }
+                        if root.detail-id > 0 : ActionButton { x: parent.width - 70px; y: 8px; icon: @image-url("icons/copy.svg"); clicked => { root.copy-item(root.detail-id); } }
                         Rectangle { x: parent.width - 36px; y: 8px; width: 26px; height: 26px; border-radius: 4px; background: detail-close-ta.has-hover ? root.c-hover : transparent;
                             Image { x: 5px; y: 5px; width: 16px; height: 16px; source: @image-url("icons/x.svg"); colorize: root.c-text; }
                             detail-close-ta := TouchArea { clicked => { root.key-action("escape"); } mouse-cursor: pointer; }
@@ -1054,9 +1058,10 @@ export component AppWindow inherits Window {
                         Rectangle {
                             VerticalLayout {
                                 padding: 14px;
-                                if root.detail-is-image : Image { width: 100%; height: 360px; image-fit: contain; source: root.detail-image; }
+                                if root.detail-is-image : Rectangle { width: 100%; height: 360px; Image { width: 100%; height: 100%; image-fit: contain; source: root.detail-image; } TouchArea { clicked => { root.key-action("escape"); } } }
                                 if !root.detail-is-image && root.detail-is-code : StyledText { text: root.detail-styled; default-color: root.c-text; default-font-family: "Cascadia Mono"; default-font-size: 12px; selectable: true; }
-                                if !root.detail-is-image && !root.detail-is-code : Text { text: root.detail-content; font-size: 13px; color: root.c-text; wrap: word-wrap; }
+                                if !root.detail-is-image && !root.detail-is-code : Text { text: root.detail-content; font-size: 13px; color: root.detail-is-link ? root.c-accent : root.c-text; wrap: word-wrap; }
+                                if !root.detail-is-image && !root.detail-is-code && root.detail-is-link : TouchArea { clicked => { root.open-link(root.detail-id); } mouse-cursor: pointer; }
                             }
                         }
                     }
