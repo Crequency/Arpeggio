@@ -147,14 +147,14 @@ component GroupImageCard inherits Rectangle {
     callback clicked();
     callback double-clicked();
     callback ctrl-clicked();
-    callback context-menu(length, length);
+    callback context-menu(length, length, bool);
     callback save(); callback copy(); callback delete();
     ta := TouchArea {
         pointer-event(ev) => {
             if (ev.kind == PointerEventKind.down) {
                 root.ctrlheld = ev.modifiers.control;
                 if (ev.button == PointerEventButton.right) {
-                    root.context-menu(root.absolute-position.x + ta.mouse-x, root.absolute-position.y + ta.mouse-y);
+                    root.context-menu(root.absolute-position.x + ta.mouse-x, root.absolute-position.y + ta.mouse-y, ev.modifiers.control);
                 }
             }
         }
@@ -184,7 +184,7 @@ component GroupTextRow inherits Rectangle {
     callback clicked();
     callback double-clicked();
     callback ctrl-clicked();
-    callback context-menu(length, length);
+    callback context-menu(length, length, bool);
     callback favorite(); callback copy(); callback delete();
     if root.selected || root.multi : Rectangle { x: 0; y: 0; width: 3px; height: 100%; background: Palette.accent; }
     if root.item.pinned && !root.selected && !root.multi : Rectangle { x: 0; y: 0; width: 2px; height: 100%; background: Palette.accent; }
@@ -193,7 +193,7 @@ component GroupTextRow inherits Rectangle {
             if (ev.kind == PointerEventKind.down) {
                 root.ctrlheld = ev.modifiers.control;
                 if (ev.button == PointerEventButton.right) {
-                    root.context-menu(root.absolute-position.x + ta.mouse-x, root.absolute-position.y + ta.mouse-y);
+                    root.context-menu(root.absolute-position.x + ta.mouse-x, root.absolute-position.y + ta.mouse-y, ev.modifiers.control);
                 }
             }
         }
@@ -374,7 +374,7 @@ export component AppWindow inherits Window {
     callback item-clicked(int);
     callback item-double-clicked(int);
     callback item-ctrl-clicked(int);
-    callback item-context-menu(int, length, length);
+    callback item-context-menu(int, length, length, bool);
     callback ctx-action(string);
     callback confirm-ok();
     callback confirm-cancel();
@@ -583,7 +583,7 @@ export component AppWindow inherits Window {
                                                 if (ev.kind == PointerEventKind.down) {
                                                     root.pointer-ctrl = ev.modifiers.control;
                                                     if (ev.button == PointerEventButton.right) {
-                                                        root.item-context-menu(item.id, row-ta.absolute-position.x + row-ta.mouse-x, row-ta.absolute-position.y + row-ta.mouse-y);
+                                                        root.item-context-menu(item.id, row-ta.absolute-position.x + row-ta.mouse-x, row-ta.absolute-position.y + row-ta.mouse-y, ev.modifiers.control);
                                                     }
                                                 }
                                             }
@@ -635,7 +635,7 @@ export component AppWindow inherits Window {
                                         clicked => { root.item-clicked(item.id); }
                                         double-clicked => { root.item-double-clicked(item.id); }
                                         ctrl-clicked => { root.item-ctrl-clicked(item.id); }
-                                        context-menu(x, y) => { root.item-context-menu(item.id, x, y); }
+                                        context-menu(x, y, ctrl) => { root.item-context-menu(item.id, x, y, ctrl); }
                                         save => { root.save-image(item.id); }
                                         copy => { root.copy-item(item.id); }
                                         delete => { root.delete-item(item.id); }
@@ -647,7 +647,7 @@ export component AppWindow inherits Window {
                                         clicked => { root.item-clicked(item.id); }
                                         double-clicked => { root.item-double-clicked(item.id); }
                                         ctrl-clicked => { root.item-ctrl-clicked(item.id); }
-                                        context-menu(x, y) => { root.item-context-menu(item.id, x, y); }
+                                        context-menu(x, y, ctrl) => { root.item-context-menu(item.id, x, y, ctrl); }
                                         favorite => { root.favorite-item(item.id); }
                                         copy => { root.copy-item(item.id); }
                                         delete => { root.delete-item(item.id); }

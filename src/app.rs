@@ -629,7 +629,7 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
         Ok("menu") => {
             let id = { st.lock().unwrap().items.first().map(|i| i.id).unwrap_or(-1) };
             if id > 0 {
-                open_context_menu(ui, st, id, 330.0, 230.0);
+                open_context_menu(ui, st, id, 330.0, 230.0, false);
             }
         }
         _ => {}
@@ -710,14 +710,39 @@ fn do_delete_ids(ui: &AppWindow, st: &Arc<Mutex<State>>, ids: &[i64]) {
     reload(ui, st);
 }
 
-fn open_context_menu(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64, x: f32, y: f32) {
+fn open_context_menu(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64, x: f32, y: f32, ctrl: bool) {
     let Some(it) = current_item(st, id) else {
         return;
     };
-    let multi_on = {
-        let s = st.lock().unwrap();
-        s.multi.len() > 1 && s.multi.contains(&id)
-    };
+    // 旧版右键选择语义：普通右键只选当前项（除非它已在多选中）；
+    // Ctrl+右键切换该项是否属于多选集合、不清空其它选中项。
+    {
+        let mut s = st.lock().unwrap();
+        if ctrl {
+            if s.multi.is_empty() && s.selected_id > 0 && s.selected_id != id {
+                let sid = s.selected_id;
+                s.multi.push(sid);
+            }
+            if let Some(pos) = s.multi.iter().position(|x| *x == id) {
+                s.multi.remove(pos);
+                if s.multi.is_empty() {
+                    s.selected_id = -1;
+                } else {
+                    s.selected_id = *s.multi.last().unwrap();
+                }
+            } else {
+                s.multi.push(id);
+                s.selected_id = id;
+            }
+        } else if s.multi.contains(&id) {
+            s.selected_id = id;
+        } else {
+            s.multi.clear();
+            s.selected_id = id;
+        }
+    }
+    render_items(ui, st);
+    let multi_on = { st.lock().unwrap().multi.len() > 1 };
     st.lock().unwrap().context_id = id;
     ui.set_ctx_id(id as i32);
     ui.set_ctx_favorite(it.favorite);
@@ -1862,9 +1887,9 @@ pub fn run() -> anyhow::Result<()> {
     {
         let weak = ui.as_weak();
         let st = st.clone();
-        ui.on_item_context_menu(move |id, x, y| {
+        ui.on_item_context_menu(move |id, x, y, ctrl| {
             if let Some(ui) = weak.upgrade() {
-                open_context_menu(&ui, &st, id as i64, x, y);
+                open_context_menu(&ui, &st, id as i64, x, y, ctrl);
             }
         });
     }
