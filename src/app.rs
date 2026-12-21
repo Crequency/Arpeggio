@@ -124,6 +124,8 @@ pub struct State {
     pub click_token: u64,
     pub skip_next_show_reset: bool,
     pub item_geom: HashMap<i64, (f32, f32)>,
+    pub enter_anim: bool,
+    pub enter_done: bool,
 }
 
 fn filter_kind(filter: usize) -> (String, bool) {
@@ -192,6 +194,7 @@ fn make_view(
     multi_selected: bool,
     group_kind: &str,
     lang: &str,
+    enter_anim: bool,
 ) -> ItemView {
     let parts = meta_parts_lang(it, lang);
     let meta = parts.join(" · ");
@@ -242,6 +245,7 @@ fn make_view(
         row_height,
         group_kind: group_kind.to_string().into(),
         meta_short: meta_short.into(),
+        enter_anim,
     }
 }
 
@@ -277,6 +281,8 @@ fn compute_group_kinds(items: &[ClipItem]) -> Vec<&'static str> {
 fn render_items(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let mut s = st.lock().unwrap();
     let lang = s.settings.language.clone();
+    let enter_anim = s.enter_anim;
+    s.enter_anim = false;
     let items_for_views = s.items.clone();
     let group_kinds = compute_group_kinds(&items_for_views);
     let mut views = Vec::with_capacity(items_for_views.len());
@@ -337,6 +343,7 @@ fn render_items(ui: &AppWindow, st: &Arc<Mutex<State>>) {
             ms,
             group_kinds[idx],
             &lang,
+            enter_anim,
         ));
     }
     let total = s.total;
@@ -392,7 +399,10 @@ fn reload(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     if !s.items.iter().any(|it| it.id == s.selected_id) {
         // 旧版 refresh：已选中的索引仍有效时保留索引（换到新列表同一位置），越界则 -1。
         s.selected_id = if had_selection {
-            prev_idx.and_then(|i| s.items.get(i)).map(|it| it.id).unwrap_or(-1)
+            prev_idx
+                .and_then(|i| s.items.get(i))
+                .map(|it| it.id)
+                .unwrap_or(-1)
         } else {
             s.items.first().map(|it| it.id).unwrap_or(-1)
         };
@@ -521,6 +531,10 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let (reset_filter, clear_search, scroll_top, topmost, window_pos, last_pos) = {
         let mut s = st.lock().unwrap();
         let suppress = std::mem::take(&mut s.skip_next_show_reset);
+        if !s.enter_done {
+            s.enter_done = true;
+            s.enter_anim = true;
+        }
         s.prev_hwnd = prev;
         if s.settings.reset_filter_on_show && !suppress {
             s.filter = 0;
@@ -1683,6 +1697,8 @@ pub fn run() -> anyhow::Result<()> {
         click_token: 0,
         skip_next_show_reset: false,
         item_geom: HashMap::new(),
+        enter_anim: false,
+        enter_done: false,
     }));
 
     fill_settings_ui(&ui, &settings, &paths);
