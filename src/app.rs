@@ -938,11 +938,13 @@ fn register_hotkeys(ui_weak: Weak<AppWindow>, st: &Arc<Mutex<State>>) -> Option<
                 1 => toggle_panel(&ui, &st_cb),
                 11..=16 => {
                     let filter = (id - 10) as usize;
-                    {
+                    let kw = {
                         let mut s = st_cb.lock().unwrap();
                         s.filter = filter;
                         s.page = PAGE_MAIN;
-                    }
+                        s.keyword.clone()
+                    };
+                    ui.set_search_text(SharedString::from(kw));
                     ui.set_page(PAGE_MAIN);
                     ui.set_filter(filter as i32);
                     reload(&ui, &st_cb);
