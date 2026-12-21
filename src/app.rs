@@ -340,7 +340,14 @@ fn render_items(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     }
     let total = s.total;
     let selected = s.selected_id;
-    let selected_count = s.multi.len() as i32;
+    // 旧版 displaySelectedCount：多选时显示 multi 数量，否则有 active 选中项时视为 1 条。
+    let selected_count = if !s.multi.is_empty() {
+        s.multi.len() as i32
+    } else if selected > 0 {
+        1
+    } else {
+        0
+    };
     drop(s);
     ui.set_items(ModelRc::new(VecModel::from(views)));
     ui.set_total(total.min(i32::MAX as i64) as i32);
