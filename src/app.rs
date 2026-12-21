@@ -33,6 +33,13 @@ static UPDATE_CHECKING: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static TRAY_HANDLE: RefCell<Option<AppTray>> = RefCell::new(None);
+    /// slint::Image is not Send, so cache the ready-to-draw handles on the UI thread.
+    /// Build each one once from thumb_cache pixels; cloning an Image is cheap.
+    static THUMB_VIEW_CACHE: RefCell<HashMap<i64, Image>> = RefCell::new(HashMap::new());
+}
+
+fn clear_thumb_view_cache() {
+    THUMB_VIEW_CACHE.with(|cache| cache.borrow_mut().clear());
 }
 
 fn set_tray_gray(gray: bool) {
@@ -166,14 +173,64 @@ fn image_from_rgba(w: u32, h: u32, rgba: &[u8]) -> Image {
     Image::from_rgba8(buf)
 }
 
-fn image_from_png(data: &[u8], max: u32) -> Option<Image> {
+fn looks_like_svg(data: &[u8]) -> bool {
+    let head = &data[..data.len().min(4096)];
+    String::from_utf8_lossy(head)
+        .to_ascii_lowercase()
+        .contains("<svg")
+}
+
+/// 用 resvg 解析并栅格化 SVG。SVG 是矢量图，不能交给 image crate。
+fn decode_svg_rgba(data: &[u8], max: u32) -> Option<(u32, u32, Vec<u8>)> {
+    let opt = resvg::usvg::Options::default();
+    let tree = resvg::usvg::Tree::from_data(data, &opt).ok()?;
+    let size = tree.size().to_int_size();
+    let (sw, sh) = (size.width().max(1), size.height().max(1));
+    let scale = (max as f32 / sw.max(sh) as f32).min(1.0);
+    let w = ((sw as f32 * scale).round() as u32).max(1);
+    let h = ((sh as f32 * scale).round() as u32).max(1);
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)?;
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    // tiny-skia 是预乘 alpha，Slint 的 Rgba8Pixel 需要直通 alpha。
+    let mut raw = pixmap.take();
+    for px in raw.chunks_exact_mut(4) {
+        let a = px[3] as u32;
+        if a > 0 && a < 255 {
+            px[0] = ((px[0] as u32 * 255 + a / 2) / a).min(255) as u8;
+            px[1] = ((px[1] as u32 * 255 + a / 2) / a).min(255) as u8;
+            px[2] = ((px[2] as u32 * 255 + a / 2) / a).min(255) as u8;
+        }
+    }
+    Some((w, h, raw))
+}
+
+/// 读取任意受支持的位图（按内容嗅探，不依赖扩展名）；SVG 走 resvg。
+fn decode_image_rgba(data: &[u8], max: u32) -> Option<(u32, u32, Vec<u8>)> {
+    if looks_like_svg(data) {
+        return decode_svg_rgba(data, max);
+    }
     let img = image::load_from_memory(data).ok()?;
-    let small = img.thumbnail(max, max).to_rgba8();
+    let (iw, ih) = image::GenericImageView::dimensions(&img);
+    // 小图不放大：之前 max=900 的详情预览会把小图放大成模糊的 900px 大图，既慢又失真。
+    let small = if iw > max.max(1) || ih > max.max(1) {
+        img.thumbnail(max.max(1), max.max(1))
+    } else {
+        img
+    }
+    .to_rgba8();
     let (w, h) = (small.width(), small.height());
     if w == 0 || h == 0 {
         return None;
     }
-    let raw = small.as_raw().clone();
+    Some((w, h, small.as_raw().clone()))
+}
+
+fn image_from_png(data: &[u8], max: u32) -> Option<Image> {
+    let (w, h, raw) = decode_image_rgba(data, max)?;
     Some(image_from_rgba(w, h, &raw))
 }
 
@@ -193,27 +250,21 @@ const THUMB_CACHE_MAX: usize = 160;
 fn load_thumb_pixels(path: &str, persist_sidecar: bool) -> Option<(u32, u32, Vec<u8>)> {
     let p = std::path::Path::new(path);
     let thumb_path = p.with_extension("thumb.png");
-    let (img, from_thumb) = if thumb_path.exists() {
-        match image::open(&thumb_path) {
-            Ok(img) => (img, true),
-            Err(_) => (image::open(p).ok()?, false),
+    let (mut from_thumb, mut decoded) = (false, None);
+    if let Ok(bytes) = std::fs::read(&thumb_path) {
+        if let Some(v) = decode_image_rgba(&bytes, 280) {
+            decoded = Some(v);
+            from_thumb = true;
         }
-    } else {
-        (image::open(p).ok()?, false)
-    };
-    let small = if from_thumb {
-        img.to_rgba8()
-    } else {
-        img.thumbnail(280, 280).to_rgba8()
-    };
-    let (w, h) = (small.width(), small.height());
-    if w == 0 || h == 0 {
-        return None;
     }
+    let (w, h, raw) = match decoded {
+        Some(v) => v,
+        None => decode_image_rgba(&std::fs::read(p).ok()?, 280)?,
+    };
     if persist_sidecar && !from_thumb {
-        let _ = image::save_buffer(&thumb_path, small.as_raw(), w, h, image::ColorType::Rgba8);
+        let _ = image::save_buffer(&thumb_path, &raw, w, h, image::ColorType::Rgba8);
     }
-    Some((w, h, small.as_raw().clone()))
+    Some((w, h, raw))
 }
 
 fn cache_put_thumb(
@@ -237,20 +288,6 @@ fn cache_put_thumb(
 
 fn cache_put_thumb_state(s: &mut State, id: i64, value: (u32, u32, Vec<u8>)) {
     cache_put_thumb(&mut s.thumb_cache, &mut s.thumb_order, id, value);
-}
-
-fn make_thumb(it: &ClipItem, cache: &mut HashMap<i64, (u32, u32, Vec<u8>)>) -> Image {
-    if let Some((w, h, rgba)) = cache.get(&it.id) {
-        return image_from_rgba(*w, *h, rgba);
-    }
-    if it.kind != "image" || it.image_path.is_empty() {
-        return Image::default();
-    }
-    let Some((w, h, raw)) = load_thumb_pixels(&it.image_path, true) else {
-        return Image::default();
-    };
-    cache.insert(it.id, (w, h, raw.clone()));
-    image_from_rgba(w, h, &raw)
 }
 
 fn spawn_thumb_worker(
@@ -311,7 +348,7 @@ fn spawn_thumb_worker(
 
 fn make_view(
     it: &ClipItem,
-    cache: &mut HashMap<i64, (u32, u32, Vec<u8>)>,
+    cache: &HashMap<i64, Image>,
     allow_thumb: bool,
     multi_selected: bool,
     group_kind: &str,
@@ -353,7 +390,7 @@ fn make_view(
         }
     };
     let thumb = if has_thumb && allow_thumb {
-        make_thumb(it, cache)
+        cache.get(&it.id).cloned().unwrap_or_default()
     } else {
         Image::default()
     };
@@ -469,46 +506,60 @@ fn render_items(ui: &AppWindow, st: &Arc<Mutex<State>>) {
             }
         }
     }
-    for (idx, it) in items_for_views.iter().enumerate() {
-        let mut allow = s.thumb_cache.contains_key(&it.id);
-        if it.kind == "image" && !allow {
-            // 只为当前实例管理的图片目录写 sidecar；数据库里可能引用外部的历史图片路径。
-            let persist =
-                std::path::Path::new(&it.image_path).parent() == Some(s.paths.images.as_path());
-            let sidecar = std::path::Path::new(&it.image_path).with_extension("thumb.png");
-            if persist && sidecar.exists() {
-                if let Some(v) = load_thumb_pixels(&it.image_path, true) {
-                    cache_put_thumb_state(&mut s, it.id, v);
-                    allow = true;
-                }
-            }
-            if !allow && !s.thumb_failed.contains(&it.id) && !s.thumb_pending.contains(&it.id) {
-                s.thumb_pending.insert(it.id);
-                if let Some(tx) = &s.thumb_tx {
-                    let _ = tx.send(ThumbJob {
-                        id: it.id,
-                        path: it.image_path.clone(),
-                        persist,
-                    });
-                }
-            }
+    let views = THUMB_VIEW_CACHE.with(|cache| {
+        let mut view_cache = cache.borrow_mut();
+        view_cache.retain(|id, _| s.thumb_cache.contains_key(id));
+        for (id, (w, h, raw)) in &s.thumb_cache {
+            view_cache
+                .entry(*id)
+                .or_insert_with(|| image_from_rgba(*w, *h, raw));
         }
-        let ms = s.multi.contains(&it.id);
-        views.push(make_view(
-            it,
-            &mut s.thumb_cache,
-            allow,
-            ms,
-            group_kinds[idx],
-            &lang,
-            enter_anim,
-            if enter_anim {
-                (idx.min(20) * 18) as i32
-            } else {
-                0
-            },
-        ));
-    }
+        for (idx, it) in items_for_views.iter().enumerate() {
+            let mut allow = s.thumb_cache.contains_key(&it.id);
+            if it.kind == "image" && !allow {
+                // 只为当前实例管理的图片目录写 sidecar；数据库里可能引用外部的历史图片路径。
+                let persist =
+                    std::path::Path::new(&it.image_path).parent() == Some(s.paths.images.as_path());
+                let sidecar = std::path::Path::new(&it.image_path).with_extension("thumb.png");
+                if persist && sidecar.exists() {
+                    if let Some(v) = load_thumb_pixels(&it.image_path, true) {
+                        cache_put_thumb_state(&mut s, it.id, v);
+                        if let Some((w, h, raw)) = s.thumb_cache.get(&it.id) {
+                            view_cache.insert(it.id, image_from_rgba(*w, *h, raw));
+                        }
+                        allow = true;
+                    }
+                }
+                if !allow && !s.thumb_failed.contains(&it.id) && !s.thumb_pending.contains(&it.id) {
+                    s.thumb_pending.insert(it.id);
+                    if let Some(tx) = &s.thumb_tx {
+                        let _ = tx.send(ThumbJob {
+                            id: it.id,
+                            path: it.image_path.clone(),
+                            persist,
+                        });
+                    }
+                }
+            }
+            let ms = s.multi.contains(&it.id);
+            views.push(make_view(
+                it,
+                &view_cache,
+                allow,
+                ms,
+                group_kinds[idx],
+                &lang,
+                enter_anim,
+                if enter_anim {
+                    (idx.min(20) * 18) as i32
+                } else {
+                    0
+                },
+            ));
+        }
+        view_cache.retain(|id, _| s.thumb_cache.contains_key(id));
+        views
+    });
     let total = s.total;
     let selected = s.selected_id;
     // 旧版 displaySelectedCount：多选时显示 multi 数量，否则有 active 选中项时视为 1 条。
@@ -1027,6 +1078,7 @@ fn do_delete_ids(ui: &AppWindow, st: &Arc<Mutex<State>>, ids: &[i64]) {
         let mut s = st.lock().unwrap();
         for id in ids {
             s.thumb_cache.remove(id);
+            clear_thumb_view_cache();
             s.items.retain(|i| i.id != *id);
         }
         s.multi.retain(|x| !ids.contains(x));
@@ -2427,6 +2479,7 @@ pub fn run() -> anyhow::Result<()> {
                             let mut s = st.lock().unwrap();
                             s.selected_id = -1;
                             s.thumb_cache.clear();
+                            clear_thumb_view_cache();
                             s.multi.clear();
                         }
                         reload(&ui, &st);
@@ -3021,7 +3074,7 @@ pub fn run() -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::version_gt;
+    use super::{decode_image_rgba, looks_like_svg, version_gt};
 
     #[test]
     fn version_compare() {
@@ -3031,5 +3084,27 @@ mod tests {
         assert!(!version_gt("v0.1.2", "0.1.2"));
         assert!(!version_gt("0.1.2-beta", "0.1.2"));
         assert!(!version_gt("0.1.1", "0.1.2"));
+    }
+
+    #[test]
+    fn svg_preview_uses_content_sniffing_and_resizes() {
+        let svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#ff0000"/></svg>"##;
+        assert!(looks_like_svg(svg));
+        let (w, h, rgba) = decode_image_rgba(svg, 20).unwrap();
+        assert!((w, h) == (20, 10));
+        assert_eq!(rgba.len(), (w * h * 4) as usize);
+        assert!(rgba[0] > 240 && rgba[1] < 16 && rgba[2] < 16 && rgba[3] == 255);
+    }
+
+    #[test]
+    fn raster_image_is_decoded_by_bytes_not_extension() {
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(3, 2, image::Rgba([10, 20, 30, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        assert!(!looks_like_svg(&png));
+        let (w, h, rgba) = decode_image_rgba(&png, 100).unwrap();
+        assert_eq!((w, h), (3, 2));
+        assert_eq!(&rgba[..4], &[10, 20, 30, 255]);
     }
 }

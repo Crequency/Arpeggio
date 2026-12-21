@@ -401,6 +401,8 @@ export component AppWindow inherits Window {
     // 全尺寸容器叠层：mica 开启时透明的结构层，只保留最外层一层 c-bg，避免多层 alpha 叠加遮住云母。
     property <color> c-bg-clear: root.mica-on ? transparent : root.c-bg;
     property <color> c-elev: root.mica-on ? root.c-elev-solid.with-alpha(max(0.05, 0.65 - 0.75 * root.mica-t)) : root.c-elev-solid;
+    // 详情预览窗格：即使 Mica 开启也用不透明底色，避免正文/图片与底层列表重影。
+    property <color> c-detail-bg: root.dark ? #22252B : #F8F8FA;
     property <color> c-hover: root.mica-on ? root.c-hover-solid.with-alpha(max(0.05, 0.75 - 0.75 * root.mica-t)) : root.c-hover-solid;
     property <color> c-active: root.mica-on ? root.c-active-solid.with-alpha(max(0.05, 0.85 - 0.75 * root.mica-t)) : root.c-active-solid;
     property <color> c-border: root.dark ? #3d3d3d : #e0e0e0;
@@ -603,7 +605,8 @@ export component AppWindow inherits Window {
                                 Text { text: @tr("复制一些内容试试吧"); font-size: 12px; horizontal-alignment: center; color: root.c-muted; }
                             }
                         }
-                        if !root.loading && root.items.length > 0 : ScrollView {
+                        main-list := ListView {
+                            visible: !root.loading && root.items.length > 0;
                             width: 100%; height: 100%;
                             content-y <=> root.main-scroll-y;
                             changed height => { root.main-viewport-height = self.height; }
@@ -614,17 +617,19 @@ export component AppWindow inherits Window {
                                     root.list-near-end();
                                 }
                             }
-                            FlexboxLayout {
-                                width: root.width; alignment: start;
-                                padding-left: 8px; padding-right: 8px; padding-top: 8px; padding-bottom: 8px;
-                                spacing-horizontal: 8px; spacing-vertical: 8px;
-                                for group in root.groups : Rectangle {
-                                    width: root.width - 16px;
-                                    height: group.height;
-                                    background: transparent;
+                            for group[index] in root.groups : Rectangle {
+                                width: root.width;
+                                height: group.height + 8px;
+                                background: transparent;
                                     opacity: group.items[0].enter-anim ? 0 : 1;
                                     animate opacity { duration: 180ms; easing: ease-out; delay: group.items[0].enter-delay * 1ms; }
                                     init => { if (group.items[0].enter-anim) { self.opacity = 1; } }
+                                group-card := Rectangle {
+                                    x: 8px;
+                                    y: index == 0 ? 8px : 0px;
+                                    width: parent.width - 16px;
+                                    height: group.height;
+                                    background: transparent;
 
                                     if group.kind == "single" : Rectangle {
                                         width: 100%; height: 100%;
@@ -732,7 +737,7 @@ width: 100%; height: 100%;
                             width: 36px; height: 36px; border-radius: 18px;
                             background: root.c-elev; border-width: 1px; border-color: root.c-border;
                             Image { x: 10px; y: 10px; width: 16px; height: 16px; source: @image-url("icons/arrow-up.svg"); colorize: root.c-text2; }
-                            TouchArea { clicked => { root.main-scroll-y = 0px; } mouse-cursor: pointer; }
+                            TouchArea { clicked => { main-list.ensure-row-visible(0, ScrollBehavior.smooth); } mouse-cursor: pointer; }
                         }
                     }
 
@@ -1309,7 +1314,7 @@ width: 100%; height: 100%;
             Rectangle {
                 TouchArea { }
                 x: 36px; y: 70px; width: parent.width - 72px; height: parent.height - 140px;
-                background: root.c-elev; border-radius: 8px; border-width: 1px; border-color: root.c-border; clip: true;
+                background: root.c-detail-bg; border-radius: 8px; border-width: 1px; border-color: root.c-border; clip: true;
                 VerticalLayout {
                     spacing: 0px;
                     Rectangle {

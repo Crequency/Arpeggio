@@ -169,7 +169,7 @@ impl Repo {
 
     /// 返回 (type, 明文内容)。图片返回磁盘上的 PNG 原始字节；文本/代码为解密后的 UTF-8。
     pub fn get_content(&self, id: i64) -> Result<(String, Vec<u8>)> {
-        let row: Option<(String, Vec<u8>, String)> = self
+        let row: Option<(String, Option<Vec<u8>>, String)> = self
             .conn
             .query_row(
                 "SELECT type, content, image_path FROM clip_items WHERE id=?1",
@@ -184,6 +184,11 @@ impl Repo {
             let b = fs::read(&image_path)?;
             return Ok((kind, b));
         }
+        // image 行的 content 合法地为 NULL。旧实现把它按 Vec<u8> 读取，
+        // rusqlite 会报 “Invalid column type Null”，导致图片详情/复制得到 0 字节。
+        let Some(content) = content else {
+            return Ok((kind, vec![]));
+        };
         if content.is_empty() {
             return Ok((kind, vec![]));
         }
@@ -493,5 +498,28 @@ mod tests {
         assert!(parse_time("2026-12-21T03:00:00Z").is_some());
         assert!(parse_time("2026-12-21 03:00:00+08:00").is_some());
         assert!(parse_time("not-a-time").is_none());
+    }
+
+    #[test]
+    fn get_content_handles_image_rows_with_null_blob() {
+        let dir =
+            std::env::temp_dir().join(format!("arpeggio-storage-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let repo = Repo::open(
+            &dir.join("test.db"),
+            &dir.join("images"),
+            Cipher::new(&[7u8; 32]).unwrap(),
+        )
+        .unwrap();
+        // 与真实 image 捕获一致：content 列为 NULL，图片文件保存在 image_path。
+        let item = repo
+            .save_capture("image", vec![1, 2, 3, 4], "preview", 4, 0, "")
+            .unwrap();
+        let (kind, bytes) = repo.get_content(item.unwrap().id).unwrap();
+        assert_eq!(kind, "image");
+        assert_eq!(bytes, vec![1, 2, 3, 4]);
+        drop(repo);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
