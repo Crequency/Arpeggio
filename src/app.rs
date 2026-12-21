@@ -2501,7 +2501,7 @@ pub fn run() -> anyhow::Result<()> {
             let mut away = 0u8;
             let mut ever_seen = false;
             loop {
-                std::thread::sleep(Duration::from_millis(200));
+                std::thread::sleep(Duration::from_millis(100));
                 if !WINDOW_VISIBLE.load(Ordering::SeqCst) {
                     away = 0;
                     continue;
@@ -2527,7 +2527,7 @@ pub fn run() -> anyhow::Result<()> {
                     continue;
                 }
                 away += 1;
-                if away >= 3 {
+                if away >= 2 {
                     away = 0;
                     let w = weak.clone();
                     let st2 = st_f.clone();
