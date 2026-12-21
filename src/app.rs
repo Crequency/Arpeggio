@@ -195,6 +195,7 @@ fn make_view(
     group_kind: &str,
     lang: &str,
     enter_anim: bool,
+    enter_delay: i32,
 ) -> ItemView {
     let parts = meta_parts_lang(it, lang);
     let meta = parts.join(" · ");
@@ -246,6 +247,7 @@ fn make_view(
         group_kind: group_kind.to_string().into(),
         meta_short: meta_short.into(),
         enter_anim,
+        enter_delay,
     }
 }
 
@@ -344,6 +346,11 @@ fn render_items(ui: &AppWindow, st: &Arc<Mutex<State>>) {
             group_kinds[idx],
             &lang,
             enter_anim,
+            if enter_anim {
+                (idx.min(20) * 18) as i32
+            } else {
+                0
+            },
         ));
     }
     let total = s.total;

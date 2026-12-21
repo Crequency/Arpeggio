@@ -36,6 +36,7 @@ export struct ItemView {
     group-kind: string,
     meta-short: string,
     enter-anim: bool,
+    enter-delay: int,
 }
 
 export component AppTray inherits SystemTrayIcon {
@@ -572,7 +573,7 @@ export component AppWindow inherits Window {
                                     height: item.group-kind == "image" ? 138px : (item.group-kind == "text" ? 52px : item.row-height);
                                     background: transparent;
                                     opacity: item.enter-anim ? 0 : 1;
-                                    animate opacity { duration: 180ms; easing: ease-out; }
+                                    animate opacity { duration: 180ms; easing: ease-out; delay: item.enter-delay * 1ms; }
                                     init => { if (item.enter-anim) { self.opacity = 1; } }
                                     changed y => { root.item-layout(item.id, self.y, self.height); }
                                     changed height => { root.item-layout(item.id, self.y, self.height); }
