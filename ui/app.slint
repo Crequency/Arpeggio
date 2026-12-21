@@ -398,6 +398,7 @@ export component AppWindow inherits Window {
 
     public function clear-toast-now() { root.toast = ""; }
     public function focus-search() { search-input.focus(); }
+    public function focus-note() { note-input.focus(); }
 
     // ---------- root content ----------
     Rectangle {
@@ -448,6 +449,7 @@ export component AppWindow inherits Window {
                                 }
                                 search-input := TextInput {
                                     horizontal-stretch: 1;
+                                    read-only: root.confirm-visible;
                                     text <=> root.search-text;
                                     single-line: true;
                                     font-size: 14px;
@@ -1130,7 +1132,8 @@ export component AppWindow inherits Window {
         }
 
         // ============ NOTE DIALOG ============
-        if root.note-visible : Rectangle {
+        Rectangle {
+            visible: root.note-visible;
             width: 100%; height: 100%;
             background: #00000066;
             Rectangle {

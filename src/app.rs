@@ -12,7 +12,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const PAGE_MAIN: i32 = 0;
 const PAGE_EMOJI: i32 = 1;
@@ -117,6 +117,10 @@ pub struct State {
     pub pending_delete: Vec<i64>,
     pub drag_start: Option<((i32, i32), (i32, i32))>,
     pub last_window_pos: Option<(i32, i32)>,
+    pub last_space_at: Option<Instant>,
+    pub space_token: u64,
+    pub click_token: u64,
+    pub skip_next_show_reset: bool,
 }
 
 fn filter_kind(filter: usize) -> (String, bool) {
@@ -499,21 +503,22 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let prev = platform::foreground_hwnd();
     let (reset_filter, clear_search, scroll_top, topmost, window_pos, last_pos) = {
         let mut s = st.lock().unwrap();
+        let suppress = std::mem::take(&mut s.skip_next_show_reset);
         s.prev_hwnd = prev;
-        if s.settings.reset_filter_on_show {
+        if s.settings.reset_filter_on_show && !suppress {
             s.filter = 0;
         }
         if s.settings.clear_search_on_show {
             s.keyword.clear();
         }
-        if s.settings.scroll_top_on_show {
+        if s.settings.scroll_top_on_show && !suppress {
             s.selected_id = -1;
         }
         s.page = PAGE_MAIN;
         (
-            s.settings.reset_filter_on_show,
+            s.settings.reset_filter_on_show && !suppress,
             s.settings.clear_search_on_show,
-            s.settings.scroll_top_on_show,
+            s.settings.scroll_top_on_show && !suppress,
             s.topmost,
             s.settings.window_position.clone(),
             s.last_window_pos,
@@ -803,25 +808,50 @@ fn details_for(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
             ui.set_detail_is_image(false);
         }
     } else {
-        ui.set_detail_is_image(false);
         let text = String::from_utf8_lossy(&content).to_string();
-        ui.set_detail_content(SharedString::from(text.clone()));
-        if kind == "code" {
-            let markup = highlight::to_markup(&text, &item_lang, dark);
-            if let Ok(styled) = slint::StyledText::from_markdown(&markup) {
-                ui.set_detail_styled(styled);
-                ui.set_detail_is_code(true);
+        // 旧版：单图片文件在详情里也显示图片预览。
+        let file_image = if kind == "file" {
+            let names: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+            if names.len() == 1 && is_image_file_name(names[0].trim()) {
+                std::fs::read(names[0].trim())
+                    .ok()
+                    .and_then(|b| image_from_png(&b, 900))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(img) = file_image {
+            let bytes = text
+                .lines()
+                .next()
+                .and_then(|p| std::fs::metadata(p.trim()).ok())
+                .map(|m| m.len() as usize)
+                .unwrap_or(0);
+            ui.set_detail_is_code(false);
+            ui.set_detail_content(SharedString::from(crate::i18n::image_detail(&lang, bytes)));
+            ui.set_detail_image(img);
+            ui.set_detail_is_image(true);
+        } else {
+            ui.set_detail_is_image(false);
+            ui.set_detail_content(SharedString::from(text.clone()));
+            if kind == "code" {
+                let markup = highlight::to_markup(&text, &item_lang, dark);
+                if let Ok(styled) = slint::StyledText::from_markdown(&markup) {
+                    ui.set_detail_styled(styled);
+                    ui.set_detail_is_code(true);
+                } else {
+                    ui.set_detail_is_code(false);
+                }
             } else {
                 ui.set_detail_is_code(false);
             }
-        } else {
-            ui.set_detail_is_code(false);
         }
     }
     ui.set_detail_meta(meta.into());
     ui.set_detail_visible(true);
 }
-
 fn register_hotkeys(ui_weak: Weak<AppWindow>, st: &Arc<Mutex<State>>) -> Option<HotkeyService> {
     let (mut specs, enabled_tabs, hotkey) = {
         let s = st.lock().unwrap();
@@ -877,6 +907,7 @@ fn register_hotkeys(ui_weak: Weak<AppWindow>, st: &Arc<Mutex<State>>) -> Option<
                     ui.set_filter(filter as i32);
                     reload(&ui, &st_cb);
                     if !ui.window().is_visible() {
+                        st_cb.lock().unwrap().skip_next_show_reset = true;
                         show_panel(&ui, &st_cb);
                     }
                 }
@@ -1144,6 +1175,18 @@ fn check_latest_release() -> Result<Option<(String, String)>, String> {
 }
 
 fn handle_key(ui: &AppWindow, st: &Arc<Mutex<State>>, key: &str) {
+    // 弹窗打开时旧版会吞掉所有按键：确认框 Enter/Escape，备注框交由其自己的输入框。
+    if ui.get_confirm_visible() {
+        if key == "enter" {
+            ui.invoke_confirm_ok();
+        } else if key == "escape" {
+            ui.invoke_confirm_cancel();
+        }
+        return;
+    }
+    if ui.get_note_visible() {
+        return;
+    }
     if key == "export-json" {
         export_json(ui, st);
         return;
@@ -1158,14 +1201,6 @@ fn handle_key(ui: &AppWindow, st: &Arc<Mutex<State>>, key: &str) {
                 ui.set_ctx_visible(false);
                 return;
             }
-            if ui.get_confirm_visible() {
-                ui.set_confirm_visible(false);
-                return;
-            }
-            if ui.get_note_visible() {
-                ui.set_note_visible(false);
-                return;
-            }
             if ui.get_detail_visible() {
                 ui.set_detail_visible(false);
                 return;
@@ -1175,10 +1210,39 @@ fn handle_key(ui: &AppWindow, st: &Arc<Mutex<State>>, key: &str) {
                 close_settings_or_page(ui, st);
                 return;
             }
+            let has_selection = {
+                let s = st.lock().unwrap();
+                s.selected_id > 0 || !s.multi.is_empty()
+            };
+            if has_selection {
+                {
+                    let mut s = st.lock().unwrap();
+                    s.selected_id = -1;
+                    s.multi.clear();
+                }
+                ui.set_selected_id(-1);
+                render_items(ui, st);
+                return;
+            }
             hide_panel(ui, st);
         }
         "tab" | "right" | "left" | "shift-tab" => {
             let page = { st.lock().unwrap().page };
+            if page == PAGE_EMOJI && (key == "tab" || key == "shift-tab") {
+                let len = { st.lock().unwrap().emoji_cats.len() };
+                if len > 0 {
+                    let next = {
+                        let mut s = st.lock().unwrap();
+                        let delta: isize = if key == "shift-tab" { -1 } else { 1 };
+                        let n = ((s.emoji_cat as isize + delta).rem_euclid(len as isize)) as usize;
+                        s.emoji_cat = n;
+                        n
+                    };
+                    let _ = next;
+                    fill_emoji(ui, st);
+                }
+                return;
+            }
             if page != PAGE_MAIN {
                 return;
             }
@@ -1203,15 +1267,15 @@ fn handle_key(ui: &AppWindow, st: &Arc<Mutex<State>>, key: &str) {
             if s.items.is_empty() {
                 return;
             }
-            let cur = s
-                .items
-                .iter()
-                .position(|i| i.id == s.selected_id)
-                .unwrap_or(0);
-            let next = if key == "down" {
-                (cur + 1).min(s.items.len() - 1)
+            let cur = s.items.iter().position(|i| i.id == s.selected_id);
+            let next = if let Some(cur) = cur {
+                if key == "down" {
+                    (cur + 1).min(s.items.len() - 1)
+                } else {
+                    cur.saturating_sub(1)
+                }
             } else {
-                cur.saturating_sub(1)
+                0
             };
             s.selected_id = s.items[next].id;
             let id = s.selected_id;
@@ -1219,19 +1283,94 @@ fn handle_key(ui: &AppWindow, st: &Arc<Mutex<State>>, key: &str) {
             ui.set_selected_id(id as i32);
         }
         "enter" => {
+            let page = { st.lock().unwrap().page };
+            if page != PAGE_MAIN {
+                return;
+            }
             let id = { st.lock().unwrap().selected_id };
             if id > 0 {
                 paste_item(ui, st, id);
             }
         }
         "space" => {
-            let id = { st.lock().unwrap().selected_id };
-            if ui.get_search_text().is_empty() && id > 0 {
-                if ui.get_detail_visible() {
-                    ui.set_detail_visible(false);
-                } else {
-                    details_for(ui, st, id);
+            let page = { st.lock().unwrap().page };
+            if page != PAGE_MAIN || !ui.get_search_text().is_empty() {
+                return;
+            }
+            let (id, kind) = {
+                let s = st.lock().unwrap();
+                let it = s.items.iter().find(|i| i.id == s.selected_id);
+                (
+                    s.selected_id,
+                    it.map(|i| i.kind.clone()).unwrap_or_default(),
+                )
+            };
+            if id <= 0 {
+                return;
+            }
+            if ui.get_detail_visible() {
+                ui.set_detail_visible(false);
+                st.lock().unwrap().last_space_at = None;
+                return;
+            }
+            let has_primary = matches!(kind.as_str(), "image" | "file" | "link");
+            if !has_primary {
+                st.lock().unwrap().last_space_at = None;
+                details_for(ui, st, id);
+                return;
+            }
+            let now = Instant::now();
+            let is_double = {
+                let mut s = st.lock().unwrap();
+                let d = s
+                    .last_space_at
+                    .map(|t| now.duration_since(t) < Duration::from_millis(200))
+                    .unwrap_or(false);
+                s.last_space_at = if d { None } else { Some(now) };
+                d
+            };
+            if is_double {
+                {
+                    let mut s = st.lock().unwrap();
+                    s.space_token = s.space_token.wrapping_add(1);
                 }
+                match kind.as_str() {
+                    "image" => ui.invoke_save_image(id as i32),
+                    "file" => ui.invoke_reveal_file(id as i32),
+                    "link" => ui.invoke_open_link(id as i32),
+                    _ => {}
+                }
+            } else {
+                let token = {
+                    let mut s = st.lock().unwrap();
+                    s.space_token = s.space_token.wrapping_add(1);
+                    s.space_token
+                };
+                let weak = ui.as_weak();
+                let stc = st.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(200));
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak.upgrade() {
+                            let ok = {
+                                let mut s = stc.lock().unwrap();
+                                if s.space_token == token
+                                    && s.selected_id == id
+                                    && s.page == PAGE_MAIN
+                                    && !ui.get_detail_visible()
+                                {
+                                    s.space_token = s.space_token.wrapping_add(1);
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+                            if ok {
+                                details_for(&ui, &stc, id);
+                            }
+                        }
+                    });
+                });
             }
         }
         "delete" => {
@@ -1256,7 +1395,6 @@ fn handle_key(ui: &AppWindow, st: &Arc<Mutex<State>>, key: &str) {
         _ => {}
     }
 }
-
 fn close_settings_or_page(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let mut s = st.lock().unwrap();
     s.page = PAGE_MAIN;
@@ -1424,6 +1562,10 @@ pub fn run() -> anyhow::Result<()> {
         pending_delete: Vec::new(),
         drag_start: None,
         last_window_pos: None,
+        last_space_at: None,
+        space_token: 0,
+        click_token: 0,
+        skip_next_show_reset: false,
     }));
 
     fill_settings_ui(&ui, &settings, &paths);
@@ -1686,6 +1828,7 @@ pub fn run() -> anyhow::Result<()> {
                             ui.set_note_text(it.note.clone().into());
                             ui.set_ctx_visible(false);
                             ui.set_note_visible(true);
+                            ui.invoke_focus_note();
                         }
                     }
                     "favorite" => {
@@ -1849,18 +1992,32 @@ pub fn run() -> anyhow::Result<()> {
         let st = st.clone();
         ui.on_item_clicked(move |id| {
             if let Some(ui) = weak.upgrade() {
-                let single = {
-                    let s = st.lock().unwrap();
-                    s.settings.paste_trigger == "single"
-                };
-                {
+                let (single, token) = {
                     let mut s = st.lock().unwrap();
                     s.selected_id = id as i64;
                     s.multi.clear();
-                }
+                    s.click_token = s.click_token.wrapping_add(1);
+                    (s.settings.paste_trigger == "single", s.click_token)
+                };
                 render_items(&ui, &st);
                 if single {
-                    paste_item(&ui, &st, id as i64);
+                    // 旧版：单击延迟 250ms，让双击可以抢占取消，避免单机模式下双击粘贴两次。
+                    let weak2 = ui.as_weak();
+                    let stc = st.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(Duration::from_millis(250));
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = weak2.upgrade() {
+                                let ok = {
+                                    let s = stc.lock().unwrap();
+                                    s.click_token == token && s.selected_id == id as i64
+                                };
+                                if ok {
+                                    paste_item(&ui, &stc, id as i64);
+                                }
+                            }
+                        });
+                    });
                 }
             }
         });
@@ -1874,6 +2031,7 @@ pub fn run() -> anyhow::Result<()> {
                     let mut s = st.lock().unwrap();
                     s.selected_id = id as i64;
                     s.multi.clear();
+                    s.click_token = s.click_token.wrapping_add(1);
                 }
                 render_items(&ui, &st);
                 paste_item(&ui, &st, id as i64);
