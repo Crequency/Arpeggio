@@ -57,6 +57,11 @@ export struct ItemGroupView {
     cols: int,
     card-width: length,
     items: [ItemView],
+    gap-top: length,
+    gap-bottom: length,
+    round-top: bool,
+    round-bottom: bool,
+    offset-y: length,
 }
 export component AppTray inherits SystemTrayIcon {
     in-out property <bool> gray: false;
@@ -327,7 +332,7 @@ export component AppWindow inherits Window {
     in-out property <bool> ctx-pinned: false;
     in-out property <length> main-scroll-y: 0px;
     in-out property <length> main-viewport-height: 0px;
-    callback item-layout(int, length, length);
+    in-out property <length> main-content-height: 0px;
     in-out property <bool> show-back-top: false;
     in-out property <string> update-status: "";
     in-out property <bool> update-has-new: false;
@@ -427,6 +432,7 @@ export component AppWindow inherits Window {
     callback emoji-cat-clicked(int);
     callback emoji-skin-clicked(int);
     callback list-near-end();
+    callback viewport-scrolled();
     callback hotkey-key(bool, bool, bool, bool, string);
     callback item-clicked(int);
     callback item-double-clicked(int);
@@ -605,28 +611,35 @@ export component AppWindow inherits Window {
                                 Text { text: @tr("复制一些内容试试吧"); font-size: 12px; horizontal-alignment: center; color: root.c-muted; }
                             }
                         }
-                        main-list := ListView {
+                        main-list := ScrollView {
                             visible: !root.loading && root.items.length > 0;
                             width: 100%; height: 100%;
+                            // 手动窗口化虚拟列表：content-height 用 Rust 精确累加值，只有可见窗口的
+                            // group 被送入 Slint；滚动只改 content-y，不重建/测量整条列表模型。
+                            content-width: root.width;
+                            content-height: root.main-content-height;
                             content-y <=> root.main-scroll-y;
-                            changed height => { root.main-viewport-height = self.height; }
+                            changed height => { root.main-viewport-height = self.height; root.viewport-scrolled(); }
+                            changed visible => { root.main-viewport-height = self.height; root.viewport-scrolled(); }
                             changed content-y => {
                                 root.show-back-top = self.content-y < -200px;
-                                if root.page == 0 && self.content-height > self.height
-                                    && (self.content-height + self.content-y - self.height) < 360px {
+                                root.viewport-scrolled();
+                                if root.page == 0 && root.main-content-height > self.height
+                                    && (root.main-content-height + self.content-y - self.height) < 360px {
                                     root.list-near-end();
                                 }
                             }
-                            for group[index] in root.groups : Rectangle {
+                            for group in root.groups : Rectangle {
+                                y: group.offset-y;
                                 width: root.width;
-                                height: group.height + (index == 0 ? 16px : 8px);
+                                height: group.height + group.gap-top + group.gap-bottom;
                                 background: transparent;
                                     opacity: group.items[0].enter-anim ? 0 : 1;
                                     animate opacity { duration: 180ms; easing: ease-out; delay: group.items[0].enter-delay * 1ms; }
                                     init => { if (group.items[0].enter-anim) { self.opacity = 1; } }
                                 group-card := Rectangle {
                                     x: 8px;
-                                    y: index == 0 ? 8px : 0px;
+                                    y: group.gap-top;
                                     width: parent.width - 16px;
                                     height: group.height;
                                     background: transparent;
@@ -712,7 +725,11 @@ width: 100%; height: 100%;
                                     }
                                     if group.kind == "texts" : Rectangle {
                                         width: 100%; height: 100%;
-                                        background: root.c-elev; border-radius: 6px; border-width: 1px; border-color: root.c-border; clip: true;
+                                        background: root.c-elev; border-width: 1px; border-color: root.c-border; clip: true;
+                                        border-top-left-radius: group.round-top ? 6px : 0px;
+                                        border-top-right-radius: group.round-top ? 6px : 0px;
+                                        border-bottom-left-radius: group.round-bottom ? 6px : 0px;
+                                        border-bottom-right-radius: group.round-bottom ? 6px : 0px;
                                         VerticalLayout {
                                             spacing: 0px; width: 100%; height: 100%;
                                     for item in group.items : GroupTextRow {
@@ -737,7 +754,7 @@ width: 100%; height: 100%;
                             width: 36px; height: 36px; border-radius: 18px;
                             background: root.c-elev; border-width: 1px; border-color: root.c-border;
                             Image { x: 10px; y: 10px; width: 16px; height: 16px; source: @image-url("icons/arrow-up.svg"); colorize: root.c-text2; }
-                            TouchArea { clicked => { main-list.ensure-row-visible(0, ScrollBehavior.smooth); } mouse-cursor: pointer; }
+                            TouchArea { clicked => { root.main-scroll-y = 0px; root.viewport-scrolled(); } mouse-cursor: pointer; }
                         }
                     }
 
