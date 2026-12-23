@@ -1,8 +1,8 @@
 # Arpeggio
 
-轻量的剪贴板历史管理工具，当前正在从 Wails/Go 迁移到 **Rust + Slint**。
+轻量的 Windows 剪贴板历史管理工具，使用 **Rust + Slint** 原生构建。
 
-> 分支 `rust-slint-rewrite`：Rust 版为 Windows x64 桌面应用。旧的 Go/Wails/frontend 源码已于本轮清理（仍可在 git 历史中查看）。
+> 分支 `rust-slint-rewrite`：当前 Rust + Slint 版为 Windows x64 桌面应用。旧的 Go/Wails/frontend 源码已移除（仍可在 git 历史中查看）。
 
 ## 功能
 

@@ -1,8 +1,8 @@
 # Arpeggio
 
-A lightweight clipboard history manager, currently being rewritten from Wails/Go to **Rust + Slint**.
+A lightweight Windows clipboard history manager built natively with **Rust + Slint**.
 
-> Branch `rust-slint-rewrite`: the Rust build is currently a Windows x64 desktop app. The old Go/Wails/frontend sources were removed in this rewrite (they remain in git history).
+> Branch `rust-slint-rewrite`: the current Rust + Slint build is a Windows x64 desktop app. The old Go/Wails/frontend sources were removed in this rewrite (they remain in git history).
 
 ## Features
 
