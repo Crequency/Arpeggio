@@ -95,11 +95,11 @@ NSIS 3.x (tested with 3.13, Unicode makensis) is required. `MultiUser.nsh` is no
 
 ```powershell
 Set-Location installer
-makensis /V3 /DAPP_VERSION=0.2.0 arpeggio.nsi
-# -> ..\Arpeggio_0.2.0_windows_x64-setup.exe
+makensis /V3 /DAPP_VERSION=0.2.1 arpeggio.nsi
+# -> ..\Arpeggio_0.2.1_windows_x64-setup.exe
 ```
 
-CI (`.github/workflows/build.yml`) runs the same `makensis /DAPP_VERSION=$env:VERSION arpeggio.nsi` from `installer/`, so the artifact name stays `Arpeggio_<version>_windows_x64-setup.exe`. `APP_VERSION` is the tag version (Cargo.toml / Cargo.lock); the script default is `0.2.0`. `OUTFILE` overrides the path. The non-test 0.2.0 build is 10,308,955 bytes (~9.83 MiB with the 22.7 MB release exe), 6 installer pages + 2 uninstall pages, 7 language tables.
+CI (`.github/workflows/build.yml`) runs the same `makensis /DAPP_VERSION=$env:VERSION arpeggio.nsi` from `installer/`, so the artifact name stays `Arpeggio_<version>_windows_x64-setup.exe`. `APP_VERSION` is the tag version (Cargo.toml / Cargo.lock); the script default is `0.2.1`. `OUTFILE` overrides the path. The non-test 0.2.1 build is 10,308,955 bytes (~9.83 MiB with the 22.7 MB release exe), 6 installer pages + 2 uninstall pages, 7 language tables.
 
 ### Flow and localization
 
@@ -141,7 +141,7 @@ for (const [id, langs] of ids) if (langs.size !== 7) console.log('incomplete', i
 ```powershell
 $meta = 'D:\Projects\.meta\crequency\arpeggio\installer-flow'
 Set-Location installer
-makensis /V3 /DAPP_VERSION=0.2.0 /DTEST_MODE=1 /DOUTFILE="$meta\Arpeggio_0.2.0_test-setup.exe" arpeggio.nsi
+makensis /V3 /DAPP_VERSION=0.2.1 /DTEST_MODE=1 /DOUTFILE="$meta\Arpeggio_0.2.1_test-setup.exe" arpeggio.nsi
 & "$meta\test-installer.ps1"   # 145 checks, exit 0 = all passed
 ```
 
