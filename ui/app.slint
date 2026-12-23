@@ -721,12 +721,12 @@ export component AppWindow inherits Window {
                                         }
                                     }
                                     if group.kind == "images" : Rectangle {
-                                        // Reuse one surface per two-row chunk while scrolling.
+                                        // One cache per grid row limits the cost of a late thumbnail.
                                         cache-rendering-hint: true;
                                         width: 100%; height: 100%;
                                     for item[idx] in group.items : GroupImageCard {
-                                        x: Math.mod(idx, max(1, group.cols)) * (group.card-width + 8px);
-                                        y: Math.floor(idx / max(1, group.cols)) * (group.card-width + 38px);
+                                        x: idx * (group.card-width + 8px);
+                                        y: 0px;
                                         item: item;
                                         selected: item.id == root.selected-id;
                                         multi: item.multi-selected;
@@ -748,20 +748,20 @@ export component AppWindow inherits Window {
                                         border-top-right-radius: group.round-top ? 6px : 0px;
                                         border-bottom-left-radius: group.round-bottom ? 6px : 0px;
                                         border-bottom-right-radius: group.round-bottom ? 6px : 0px;
-                                        VerticalLayout {
-                                            spacing: 0px; width: 100%; height: 100%;
-                                    for item in group.items : GroupTextRow {
-                                        item: item;
-                                        selected: item.id == root.selected-id;
-                                        multi: item.multi-selected;
-                                        clicked => { root.item-clicked(item.id); }
-                                        double-clicked => { root.item-double-clicked(item.id); }
-                                        ctrl-clicked => { root.item-ctrl-clicked(item.id); }
-                                        context-menu(x, y, ctrl) => { root.item-context-menu(item.id, x, y, ctrl); }
-                                        favorite => { root.favorite-item(item.id); }
-                                        copy => { root.copy-item(item.id); }
-                                        delete => { root.delete-item(item.id); }
-                                }
+                                        // Each compact row already has a fixed height. Avoid
+                                        // measuring the whole column when a repeater slides.
+                                        for item[idx] in group.items : GroupTextRow {
+                                            y: idx * self.height;
+                                            item: item;
+                                            selected: item.id == root.selected-id;
+                                            multi: item.multi-selected;
+                                            clicked => { root.item-clicked(item.id); }
+                                            double-clicked => { root.item-double-clicked(item.id); }
+                                            ctrl-clicked => { root.item-ctrl-clicked(item.id); }
+                                            context-menu(x, y, ctrl) => { root.item-context-menu(item.id, x, y, ctrl); }
+                                            favorite => { root.favorite-item(item.id); }
+                                            copy => { root.copy-item(item.id); }
+                                            delete => { root.delete-item(item.id); }
                                         }
                                     }
                                 }

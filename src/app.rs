@@ -548,13 +548,31 @@ fn spawn_thumb_worker(
 }
 
 // Window groups can share their items with the pixel-free layout model.
-// Detach just the affected group before sending a single row notification.
+// The first patch detaches the group from the pixel-free layout. Once
+// any thumbnail exists, we own the window model and can notify one card.
 fn patch_thumbnail(groups: &ModelRc<ItemGroupView>, id: i64, img: Image) {
     let _span = crate::perf::span("thumb_patch");
     for (index, mut group) in groups.iter().enumerate() {
-        if let Some(row) = group.items.iter().position(|it| it.id as i64 == id) {
+        if group.kind == "texts" {
+            continue;
+        }
+        let hit = group
+            .items
+            .iter()
+            .enumerate()
+            .find(|(_, it)| it.id as i64 == id);
+        if let Some((row, mut item)) = hit {
+            item.thumb = img;
+            if group
+                .items
+                .iter()
+                .any(|other| other.thumb.size().width != 0)
+            {
+                group.items.set_row_data(row, item);
+                return;
+            }
             let mut items: Vec<_> = group.items.iter().collect();
-            items[row].thumb = img;
+            items[row] = item;
             group.items = ModelRc::new(VecModel::from(items));
             groups.set_row_data(index, group);
             return;
@@ -679,9 +697,8 @@ fn image_grid_layout(n: usize) -> (usize, f32) {
     best
 }
 
-/// 文本/代码连续块每块最多这么多行；图片连续块每块最多 2 个网格行。
+/// 文本/代码连续块每块最多这么多行；图片每个网格行独立缓存。
 const TEXT_CHUNK: usize = 8;
-const IMAGE_CHUNK_ROWS: usize = 2;
 
 /// 根 `items` 属性只被 Slint 用来判断 `.length`（空态/列表可见性）；真正的数据
 /// 在 VIRTUAL_LIST 的 side-model 里。这里只实现行数，避免整表/分页都生成一份
@@ -745,9 +762,8 @@ fn plan_incremental_append(old: &[ClipItem], appended: &[ClipItem]) -> Option<Ap
     if last_kind == "image" {
         let total = run_len + appended.iter().take_while(|it| it.kind == "image").count();
         let cols = image_grid_layout(total).0;
-        let chunk = cols * IMAGE_CHUNK_ROWS;
         let keep = if image_grid_layout(run_len).0 == cols {
-            (run_len - 1) / chunk * chunk
+            (run_len - 1) / cols * cols
         } else {
             0
         };
@@ -789,7 +805,7 @@ fn window_needs_resend(window_end: usize, cut: usize) -> bool {
 }
 
 /// 按既有规则把 ItemView 切成 ListView 的 group：文本/代码每 8 条一块，图片整段按
-/// image_grid_layout 定列数与卡片宽度后每 cols*2 条一块，其余单条成组。
+/// image_grid_layout 定列数与卡片宽度后每 cols 条一块，其余单条成组。
 /// `first_run_continues` 只在增量重建“从某个文本/代码 run 中间开始”的后缀时为 true，
 /// 用来把首个 chunk 的 round_top 设为 false，避免把它误认成整个 run 的首块。
 fn build_groups(
@@ -848,17 +864,14 @@ fn build_groups(
                 let ch = card_w + 30.0;
                 let mut p = gi;
                 while p < gj {
-                    let e = (p + cols * IMAGE_CHUNK_ROWS).min(gj);
-                    let m = e - p;
-                    let rows = (m + cols - 1) / cols;
-                    let height = rows as f32 * ch + rows.saturating_sub(1) as f32 * 8.0;
+                    let e = (p + cols).min(gj);
                     let mut group_items = views[p..e].to_vec();
                     for it in &mut group_items {
                         it.card_width = card_w;
                     }
                     groups.push(ItemGroupView {
                         kind: "images".into(),
-                        height,
+                        height: ch,
                         cols: cols as i32,
                         card_width: card_w,
                         items: ModelRc::new(VecModel::from(group_items)),
@@ -1031,27 +1044,24 @@ fn reapply_favorite_overrides(items: &mut [ClipItem], overrides: &mut HashMap<i6
     applied
 }
 
-/// 当前虚拟窗口（Slint 正在显示/预取的窗口）里的条目 id → 是否已按“有缩略图”布局。
-fn visible_window_thumbs() -> HashMap<i64, bool> {
+// Text and code chunks cannot have a thumbnail slot. Avoid cloning
+// their strings or allocating a protection set on every window slide.
+fn thumbnail_ids(groups: &[ItemGroupView]) -> impl Iterator<Item = i64> + '_ {
+    groups
+        .iter()
+        .filter(|g| g.kind != "texts")
+        .flat_map(|g| g.items.iter())
+        .filter(|item| item.image_thumb)
+        .map(|item| item.id as i64)
+}
+
+fn visible_window_ids() -> HashSet<i64> {
     VIRTUAL_LIST.with(|cell| {
         let v = cell.borrow();
         let start = v.start.min(v.groups.len());
         let end = v.end.min(v.groups.len());
-        let mut ids = HashMap::new();
-        for g in &v.groups[start..end] {
-            for k in 0..g.items.row_count() {
-                if let Some(it) = g.items.row_data(k) {
-                    ids.insert(it.id as i64, it.image_thumb);
-                }
-            }
-        }
-        ids
+        thumbnail_ids(&v.groups[start..end]).collect()
     })
-}
-
-/// 当前可见窗口里的全部 id：它们是缓存淘汰的保护集，保证已画出的缩略图不会消失。
-fn visible_window_ids() -> HashSet<i64> {
-    visible_window_thumbs().into_keys().collect()
 }
 
 /// preview 是否是单行、且文件名看起来是图片。纯内存判断，UI 线程先做它做粗筛，
@@ -1087,18 +1097,17 @@ fn thumbnail_slot(it: &ClipItem) -> bool {
 /// 是否命中只看 UI 线程唯一的 THUMB_CACHE：淘汰后就是普通 miss，会在这里重新调度；
 /// thumb_failed（真实解码失败）与 thumb_pending（在飞）仍会阻止重复排队。
 fn schedule_visible_thumbs(st: &Arc<Mutex<State>>) {
-    let visible = visible_window_thumbs();
-    if visible.is_empty() || !WINDOW_VISIBLE.load(Ordering::Relaxed) || !thumbs_enabled() {
+    if !WINDOW_VISIBLE.load(Ordering::Relaxed) || !thumbs_enabled() {
         return;
     }
-    let ready: HashSet<i64> = THUMB_CACHE.with(|cache| {
+    let mut missing = visible_window_ids();
+    THUMB_CACHE.with(|cache| {
         let cache = cache.borrow();
-        visible
-            .keys()
-            .copied()
-            .filter(|id| cache.contains(*id))
-            .collect()
+        missing.retain(|id| !cache.contains(*id));
     });
+    if missing.is_empty() {
+        return;
+    }
     // 只收集任务，不做任何图片路径解析：file 行的路径要走 SQLite 读 + AES 解密，
     // 放在这里会持着 State 锁抢 Repo 锁、卡住 UI。路径留给 worker 解析。
     let mut s = st.lock().unwrap();
@@ -1106,12 +1115,8 @@ fn schedule_visible_thumbs(st: &Arc<Mutex<State>>) {
         return;
     }
     let mut jobs = Vec::new();
-    for (id, expects_thumb) in visible {
-        if !expects_thumb
-            || ready.contains(&id)
-            || s.thumb_failed.contains(&id)
-            || s.thumb_pending.contains(&id)
-        {
+    for id in missing {
+        if s.thumb_failed.contains(&id) || s.thumb_pending.contains(&id) {
             continue;
         }
         let Some(&index) = s.item_index.get(&id) else {
@@ -1316,6 +1321,12 @@ fn refresh_window_flags(ui: &AppWindow, st: &Arc<Mutex<State>>) {
 
 /// 以当前可见窗口为保护集，把缩略图缓存压回字节预算。
 fn trim_thumb_cache_to_visible() {
+    if THUMB_CACHE.with(|cell| {
+        let cache = cell.borrow();
+        cache.total_bytes <= cache.budget_bytes
+    }) {
+        return;
+    }
     let protected = visible_window_ids();
     let over = THUMB_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
@@ -1948,7 +1959,7 @@ fn render_items(ui: &AppWindow, st: &Arc<Mutex<State>>) -> f32 {
         0
     };
     // 首页分组：连续同 kind 的文本/代码、图片合并；但相邻项目过多时会拆成
-    // 有界的 ListView 行（texts 每块最多 8 行、images 每块最多 2 个网格行）。
+    // 有界的 ListView 行（texts 每块最多 8 行、images 每块 1 个网格行）。
     // 否则“图片/文本”筛选就是单个巨型 group，ListView 只虚拟化 group、等于失效。
     // 分组/切块/几何与增量 append 共用 build_groups / assign_group_geometry。
     let (groups, geom, gy) = layout_all_groups(&views, &group_kinds);
@@ -2549,7 +2560,27 @@ thread_local! {
     static HIDDEN_CLEANUP: slint::Timer = slint::Timer::default();
 }
 
-fn schedule_hidden_cleanup(ui: &AppWindow) {
+// Keep the next viewport's first cards MRU without pinning any bytes.
+// A reset-to-top reopen often needs different images from the last fling.
+fn trim_hidden_thumbs<V>(
+    cache: &mut ByteBudgetCache<V>,
+    groups: &[ItemGroupView],
+    y: f32,
+    vh: f32,
+    limit: usize,
+) {
+    if cache.total_bytes <= limit {
+        return;
+    }
+    let (first, end) = window_group_range(groups, y, vh, 0.);
+    let ids: Vec<_> = thumbnail_ids(&groups[first..end]).collect();
+    for id in ids.into_iter().rev() {
+        cache.touch(id);
+    }
+    cache.trim_to(limit, &HashSet::new());
+}
+
+fn schedule_hidden_cleanup(ui: &AppWindow, scroll_top: bool) {
     let weak = ui.as_weak();
     HIDDEN_CLEANUP.with(|timer| {
         timer.start(
@@ -2564,13 +2595,25 @@ fn schedule_hidden_cleanup(ui: &AppWindow) {
                 crate::gpu::collect("before_release");
                 VIRTUAL_LIST.with(|cell| {
                     let mut list = cell.borrow_mut();
+                    let y = if scroll_top {
+                        0.
+                    } else {
+                        normalize_scroll_y(-ui.get_main_scroll_y())
+                    };
+                    let vh = effective_main_viewport_height(ui.get_main_viewport_height());
+                    THUMB_CACHE.with(|cache| {
+                        trim_hidden_thumbs(
+                            &mut cache.borrow_mut(),
+                            &list.groups,
+                            y,
+                            vh,
+                            2 * 1024 * 1024,
+                        );
+                    });
                     list.start = 0;
                     list.end = 0;
                 });
                 ui.set_groups(ModelRc::default());
-                THUMB_CACHE.with(|cell| {
-                    cell.borrow_mut().trim_to(2 * 1024 * 1024, &HashSet::new());
-                });
                 ui.set_detail_content(SharedString::default());
                 ui.set_detail_styled(Default::default());
                 if WHEEL_FRAME_PACED.with(Cell::get) {
@@ -2652,9 +2695,10 @@ fn hide_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let mut s = st.lock().unwrap();
     s.activation_gen = s.activation_gen.wrapping_add(1);
     s.page = PAGE_MAIN;
+    let scroll_top = s.settings.scroll_top_on_show;
     drop(s);
     ui.set_page(PAGE_MAIN);
-    schedule_hidden_cleanup(ui);
+    schedule_hidden_cleanup(ui, scroll_top);
 }
 
 fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
@@ -2665,10 +2709,11 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     ui.set_gpu_warmup(false);
     cancel_wheel_scroll();
     let prev = platform::foreground_hwnd();
-    let (reset_filter, clear_search, scroll_top, topmost, window_pos, last_pos) = {
+    let (reset_filter, clear_search, scroll_top, topmost, window_pos, last_pos, first_show) = {
         let mut s = st.lock().unwrap();
         let suppress = std::mem::take(&mut s.skip_next_show_reset);
-        if !s.enter_done {
+        let first_show = !s.enter_done;
+        if first_show {
             s.enter_done = true;
             s.enter_anim = ui.get_motion_enabled();
         }
@@ -2693,6 +2738,7 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
             s.topmost,
             s.settings.window_position.clone(),
             s.last_window_pos,
+            first_show,
         )
     };
     ui.set_page(PAGE_MAIN);
@@ -2719,7 +2765,7 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     // Initializing the input method during silent startup pulls its DLLs
     // into the resident set. Prime logical focus only on demand, just before
     // mapping. The post-map focus remains a fallback for other controls.
-    if !ui.window().is_visible() {
+    if first_show && !ui.window().is_visible() {
         let _focus = crate::perf::span("prepare_search");
         ui.invoke_focus_search();
     }
@@ -2757,11 +2803,15 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     }
     drop(stage);
     let stage = crate::perf::span("show_activate");
-    platform::activate_window(hwnd);
+    if platform::foreground_hwnd() != hwnd {
+        platform::activate_window(hwnd);
+    }
     drop(stage);
     let stage = crate::perf::span("show_chrome");
     platform::apply_window_chrome(hwnd);
-    let _ = apply_mica_visual(ui, mica);
+    if !mica || !ui.get_mica_active() {
+        let _ = apply_mica_visual(ui, mica);
+    }
     if topmost {
         platform::set_topmost(hwnd, true);
     }
@@ -2797,8 +2847,10 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
         reload_blocking(ui, st);
     } else if reuse {
         drop(crate::perf::span("snapshot_hit"));
+        let restore = ui.get_groups().row_count() == 0;
         refresh_window_flags(ui, st);
-        if ui.get_groups().row_count() == 0 {
+        if restore {
+            let _restore = crate::perf::span("restore_viewport");
             apply_virtual_window(ui, true);
         }
         schedule_visible_thumbs(st);
@@ -5887,7 +5939,7 @@ mod tests {
         }
     }
 
-    /// 追加图片还会改变 chunk 数量（cols * IMAGE_CHUNK_ROWS），不能沿用旧 chunk 边界。
+    /// 追加图片还会改变 chunk 数量（cols），不能沿用旧 chunk 边界。
     #[test]
     fn append_images_can_change_chunk_count_while_reusing_prefix() {
         let multi = HashSet::new();
@@ -5899,13 +5951,15 @@ mod tests {
         assert_eq!(inc.groups[1].items.row_count(), 7);
         let prefix_snapshot = snapshot_groups(&inc.groups[..1]);
         let prefix_model = inc.groups[0].items.clone();
-        items.extend((10..=17).map(|id| test_kind_item(id, "image"))); // 共 15 张 -> cols=5，10 + 5
+        items.extend((10..=17).map(|id| test_kind_item(id, "image"))); // 共 15 张 -> cols=5，5 + 5 + 5
         assert!(append_test_layout(&mut inc, &items, old_len, &multi));
         let full = full_test_layout(&items, &multi);
         assert_layouts_equal(&inc, &full);
-        assert_eq!(inc.groups.len(), 3);
-        assert_eq!(inc.groups[1].items.row_count(), 10);
-        assert_eq!(inc.groups[2].items.row_count(), 5);
+        assert_eq!(inc.groups.len(), 4);
+        for g in &inc.groups[1..] {
+            assert_eq!(g.items.row_count(), 5);
+            assert_eq!(g.height, g.card_width + 30.);
+        }
         assert_eq!(snapshot_groups(&inc.groups[..1]), prefix_snapshot);
         assert_eq!(inc.groups[0].items, prefix_model);
     }
@@ -6168,7 +6222,7 @@ mod tests {
             let mut layout = full_test_layout(&items[..old], &multi);
             let plan = plan_incremental_append(&items[..old], &items[old..old + 20]).unwrap();
             if old >= 20 && image_grid_layout(old).0 == image_grid_layout(old + 20).0 {
-                assert!(old - plan.from <= image_grid_layout(old).0 * 2);
+                assert!(old - plan.from <= image_grid_layout(old).0);
             }
             assert!(append_test_layout(
                 &mut layout,
@@ -6222,6 +6276,23 @@ mod tests {
     }
 
     #[test]
+    fn hidden_trim_preserves_next_viewport_within_budget() {
+        let images: Vec<_> = (1..=20).map(|id| test_kind_item(id, "image")).collect();
+        let layout = full_test_layout(&images, &HashSet::new());
+        let mut cache = ByteBudgetCache::new(100);
+        for item in &images {
+            cache.insert(item.id, (), 1, &HashSet::new());
+        }
+        super::trim_hidden_thumbs(&mut cache, &layout.groups, 0., 600., 3);
+        assert_eq!(cache.total_bytes, 3);
+        assert!(cache.contains(1) && cache.contains(2) && cache.contains(3));
+        assert_eq!(cache.budget_bytes, 100);
+        let text: Vec<_> = (1..=20).map(|id| test_kind_item(id, "text")).collect();
+        let text = full_test_layout(&text, &HashSet::new());
+        assert_eq!(super::thumbnail_ids(&text.groups).count(), 0);
+    }
+
+    #[test]
     fn patch_updates_only_one_window_group_without_retaining_pixels_in_layout() {
         let items: Vec<_> = (1..=20).map(|id| test_kind_item(id, "image")).collect();
         let layout = full_test_layout(&items, &HashSet::new());
@@ -6244,6 +6315,20 @@ mod tests {
             layout.groups[0]
                 .items
                 .row_data(0)
+                .unwrap()
+                .thumb
+                .size()
+                .width,
+            0
+        );
+        let first_model = window.row_data(0).unwrap().items;
+        super::patch_thumbnail(&window, 2, image_from_rgba(1, 1, &[128; 4]));
+        assert_eq!(first_model, window.row_data(0).unwrap().items);
+        assert_eq!(first_model.row_data(1).unwrap().thumb.size().width, 1);
+        assert_eq!(
+            layout.groups[0]
+                .items
+                .row_data(1)
                 .unwrap()
                 .thumb
                 .size()
