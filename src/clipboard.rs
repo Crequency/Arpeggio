@@ -1,24 +1,17 @@
 //! Windows 剪贴板捕获/写入（其他平台后续用同 trait 适配）。
 use crate::storage::{format_size, ClipItem};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
-
-static SUPPRESS_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
-
-pub fn suppress_for(ms: u64) {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64;
-    SUPPRESS_UNTIL_MS.store(now + ms, Ordering::SeqCst);
+// Serialize notifications with the operation that owns a clipboard change.
+// An unrelated copy gets a new sequence even if it happens immediately afterwards.
+static OWN_SEQUENCE: std::sync::Mutex<u32> = std::sync::Mutex::new(0);
+pub fn sequence() -> u32 {
+    unsafe { windows_sys::Win32::System::DataExchange::GetClipboardSequenceNumber() }
 }
-
-fn suppressed() -> bool {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64;
-    now < SUPPRESS_UNTIL_MS.load(Ordering::SeqCst)
+fn matches_write(own: u32, current: u32) -> bool {
+    own != 0 && own == current
+}
+pub fn should_suppress() -> bool {
+    let own = OWN_SEQUENCE.lock().unwrap();
+    matches_write(*own, sequence())
 }
 
 #[cfg(windows)]
@@ -168,41 +161,14 @@ mod win {
     }
 }
 
-pub fn write_text(text: &str) -> bool {
-    let ok = win::set_text(text);
-    if ok {
-        suppress_for(1500);
-    }
-    ok
-}
-
-pub fn write_files(paths: &[String]) -> bool {
-    let ok = win::set_files(paths);
-    if ok {
-        suppress_for(1500);
-    }
-    ok
-}
-
-pub fn write_image_png(png: &[u8]) -> bool {
-    let Ok(img) = image::load_from_memory(png) else {
-        return false;
-    };
-    let rgba = img.to_rgba8();
+fn prepare_image(png: &[u8]) -> Option<arboard::ImageData<'static>> {
+    let rgba = image::load_from_memory(png).ok()?.into_rgba8();
     let (w, h) = rgba.dimensions();
-    let Ok(mut cb) = arboard::Clipboard::new() else {
-        return false;
-    };
-    let data = arboard::ImageData {
+    Some(arboard::ImageData {
         width: w as usize,
         height: h as usize,
         bytes: std::borrow::Cow::Owned(rgba.into_raw()),
-    };
-    let ok = cb.set_image(data).is_ok();
-    if ok {
-        suppress_for(1500);
-    }
-    ok
+    })
 }
 
 pub struct Captured {
@@ -324,13 +290,14 @@ pub fn capture() -> Option<Captured> {
             if !text.is_empty() {
                 let s = text.trim().to_string();
                 let (kind, lang) = classify_text(&s);
-                let raw = text.as_bytes().to_vec();
+                let size = text.len() as i64;
+                let char_count = text.chars().count() as i64;
                 return Some(Captured {
                     kind,
-                    content: raw.clone(),
+                    content: text.into_bytes(),
                     preview: truncate_chars(&s, 200),
-                    size: raw.len() as i64,
-                    char_count: text.chars().count() as i64,
+                    size,
+                    char_count,
                     language: lang,
                 });
             }
@@ -366,26 +333,46 @@ pub fn capture() -> Option<Captured> {
     None
 }
 
-/// 当前是否应跳过（我们自己刚写过剪贴板）。
-pub fn should_suppress() -> bool {
-    suppressed()
+/// Return the exact revision used for focus-confirmed paste.
+pub fn write_item(kind: &str, content: &[u8], current: impl FnOnce() -> bool) -> Option<u32> {
+    if content.is_empty() {
+        return None;
+    }
+    // Image decode must not hold the listener gate or delay a newer operation.
+    let image = if kind == "image" {
+        Some(prepare_image(content)?)
+    } else {
+        None
+    };
+    let mut own = OWN_SEQUENCE.lock().unwrap();
+    if !current() {
+        return None;
+    }
+    let ok = match kind {
+        "image" => arboard::Clipboard::new().ok()?.set_image(image?).is_ok(),
+        "file" => {
+            let paths: Vec<_> = String::from_utf8_lossy(content)
+                .lines()
+                .filter(|x| !x.is_empty())
+                .map(str::to_owned)
+                .collect();
+            !paths.is_empty() && win::set_files(&paths)
+        }
+        _ => win::set_text(&String::from_utf8_lossy(content)),
+    };
+    if !ok {
+        return None;
+    }
+    *own = sequence();
+    Some(*own)
 }
 
-/// 从已读的 ClipItem 取出的 content 写回剪贴板；返回是否成功写入了非空内容。
-pub fn write_item(kind: &str, content: &[u8]) -> bool {
-    match kind {
-        "image" => write_image_png(content),
-        "file" => {
-            let s = String::from_utf8_lossy(content).to_string();
-            let paths: Vec<String> = s
-                .split('\n')
-                .filter(|x| !x.is_empty())
-                .map(|x| x.to_string())
-                .collect();
-            write_files(&paths)
-        }
-        _ => write_text(&String::from_utf8_lossy(content)),
-    }
+#[test]
+fn only_the_exact_nonzero_self_write_is_suppressed() {
+    assert!(matches_write(7, 7));
+    assert!(!matches_write(7, 8));
+    assert!(!matches_write(0, 0));
+    assert!(!matches_write(u32::MAX, 1));
 }
 
 /// 供 app/统计使用：返回预览（已使用 clip 模块构造）。

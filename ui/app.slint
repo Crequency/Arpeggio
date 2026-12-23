@@ -137,7 +137,8 @@ component CtxItem inherits Rectangle {
     in property <bool> danger: false;
     in property <image> icon;
     width: 100%; height: 30px;
-    background: ta.has-hover ? Palette.hover : transparent;
+    background: ta.pressed && ta.has-hover ? Palette.active : (ta.has-hover ? Palette.hover : transparent);
+    animate background { duration: 67ms; easing: ease-out; }
     callback clicked();
     Image { x: 10px; y: 9px; width: 13px; height: 13px; source: root.icon; colorize: root.danger ? Palette.danger : Palette.text2; }
     Text { text: root.label; x: 30px; y: 0; height: 100%; vertical-alignment: center; font-size: 12px; color: root.danger ? Palette.danger : Palette.text; }
@@ -151,7 +152,8 @@ component CtxSep inherits Rectangle {
 component EmojiCell inherits Rectangle {
     in property <string> ch;
     width: 52px; height: 46px; border-radius: 4px;
-    background: ta.has-hover ? Palette.hover : transparent;
+    background: ta.pressed && ta.has-hover ? Palette.active : (ta.has-hover ? Palette.hover : transparent);
+    animate background { duration: 67ms; easing: ease-out; }
     callback picked(string, bool);
     Text { text: root.ch; font-size: 26px; x: 0; y: 0; width: parent.width; height: parent.height; horizontal-alignment: center; vertical-alignment: center; }
     ta := TouchArea {
@@ -166,7 +168,8 @@ component ActionButton inherits Rectangle {
     in property <color> tint: Palette.text2;
     in property <color> hover-bg: Palette.border;
     width: 25px; height: 25px; border-radius: 4px;
-    background: ta.has-hover ? hover-bg : transparent;
+    background: ta.pressed && ta.has-hover ? Palette.active : (ta.has-hover ? hover-bg : transparent);
+    animate background { duration: 67ms; easing: ease-out; }
     callback clicked();
     Image {
         width: 14px; height: 14px;
@@ -183,9 +186,9 @@ component GroupImageCard inherits Rectangle {
     in property <bool> selected: false;
     in property <bool> multi: false;
     property <bool> ctrlheld: false;
-    width: root.item.card-width; height: root.item.card-width + 30px; border-radius: 8px; border-width: 1px; clip: true;
-    border-color: (root.selected || root.multi) ? Palette.accent : (ta.has-hover ? Palette.accent : Palette.border);
-    background: (root.selected || root.multi) ? Palette.active : Palette.elev;
+    width: root.item.card-width; height: root.item.card-width + 30px; border-radius: 8px; border-width: 1px;
+    border-color: root.multi ? Palette.accent : (ta.has-hover ? Palette.accent : Palette.border);
+    background: (root.selected || root.multi || (ta.pressed && ta.has-hover)) ? Palette.active : Palette.elev;
     callback clicked();
     callback double-clicked();
     callback ctrl-clicked();
@@ -204,7 +207,7 @@ component GroupImageCard inherits Rectangle {
         double-clicked => { root.double-clicked(); }
         mouse-cursor: pointer;
     }
-    Rectangle { y: 0; width: 100%; height: root.item.card-width; background: Palette.bg; clip: true;
+    Rectangle { x: 3px; y: 3px; width: parent.width - 6px; height: self.width; background: Palette.bg;
         Image { width: 100%; height: 100%; image-fit: cover; image-rendering: smooth; source: root.item.thumb; }
     }
     Text { y: root.item.card-width + 3px; x: 6px; width: parent.width - 12px; text: root.item.meta-short; font-size: 10px; color: Palette.muted; overflow: elide; }
@@ -222,13 +225,13 @@ component GroupTextRow inherits Rectangle {
     in property <bool> multi: false;
     property <bool> ctrlheld: false;
     width: 100%; height: 52px;
-    background: (root.selected || root.multi) ? Palette.active : (ta.has-hover ? Palette.hover : transparent);
+    background: (root.selected || root.multi || (ta.pressed && ta.has-hover)) ? Palette.active : (ta.has-hover ? Palette.hover : transparent);
     callback clicked();
     callback double-clicked();
     callback ctrl-clicked();
     callback context-menu(length, length, bool);
     callback favorite(); callback copy(); callback delete();
-    if root.selected || root.multi : Rectangle { x: 0; y: 0; width: 3px; height: 100%; background: Palette.accent; }
+    if root.multi && !root.selected : Rectangle { x: 0; y: 0; width: 3px; height: 100%; background: Palette.accent; }
     if root.item.pinned && !root.selected && !root.multi : Rectangle { x: 0; y: 0; width: 2px; height: 100%; background: Palette.accent; }
     ta := TouchArea {
         pointer-event(ev) => {
@@ -262,7 +265,8 @@ component FilterTab inherits Rectangle {
     height: 28px;
     width: label-text.preferred-width + 42px;
     border-radius: 4px;
-    background: root.active ? Palette.accent : (ta.has-hover ? Palette.hover : transparent);
+    background: root.active ? Palette.accent : (ta.pressed && ta.has-hover ? Palette.active : (ta.has-hover ? Palette.hover : transparent));
+    animate background { duration: 83ms; easing: ease-out; }
     border-width: 1px;
     border-color: root.active ? Palette.accent : transparent;
     Image {
@@ -295,8 +299,16 @@ export struct EmojiRow {
     c11: string,
 }
 
+export struct SelectionBox { x: length, y: length, width: length, height: length }
+
 export component AppWindow inherits Window {
+    in property <bool> motion-enabled;
+    in property <bool> move-ring;
+    in property <SelectionBox> selection-box;
+    in-out property <float> reveal: 0;
+    animate reveal { duration: root.motion-enabled ? 80ms : 0ms; easing: ease-out; }
     title: "Arpeggio";
+    in property <bool> gpu-warmup: false;
     width: 694px;
     height: 694px;
     no-frame: true;
@@ -369,7 +381,6 @@ export component AppWindow inherits Window {
     in-out property <bool> f-auto-start: false;
     in-out property <bool> f-silent-start: false;
     in-out property <bool> f-show-tray: true;
-    in-out property <bool> f-show-taskbar: false;
     in-out property <int> f-language: 0;
     in-out property <int> f-tray-style: 0;
     in-out property <bool> f-mica: false;
@@ -468,8 +479,10 @@ export component AppWindow inherits Window {
     public function focus-search() { search-input.focus(); }
     public function focus-note() { note-input.focus(); }
 
-    // ---------- root content ----------
+    // Keep native position and focus stable. Only the client surface moves.
     Rectangle {
+        y: root.gpu-warmup || !root.motion-enabled ? 0px : (1 - root.reveal) * 12px;
+        opacity: root.gpu-warmup || !root.motion-enabled ? 1 : 0.78 + 0.22 * root.reveal;
         width: 100%; height: 100%;
         background: root.c-bg;
 
@@ -484,6 +497,7 @@ export component AppWindow inherits Window {
 
                 // top bar
                 Rectangle {
+                    cache-rendering-hint: !root.gpu-warmup;
                     height: 54px;
                     background: root.c-bg-clear;
                     Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: root.c-border; }
@@ -563,6 +577,7 @@ export component AppWindow inherits Window {
 
                 // filter tabs
                 Rectangle {
+                    cache-rendering-hint: !root.gpu-warmup;
                     height: 42px;
                     background: root.c-bg-clear;
                     Rectangle { y: parent.height - 1px; width: 100%; height: 1px; background: root.c-border; }
@@ -635,7 +650,7 @@ export component AppWindow inherits Window {
                                 height: group.height + group.gap-top + group.gap-bottom;
                                 background: transparent;
                                     opacity: group.items[0].enter-anim ? 0 : 1;
-                                    animate opacity { duration: 180ms; easing: ease-out; delay: group.items[0].enter-delay * 1ms; }
+                                    animate opacity { duration: root.motion-enabled ? 83ms : 0ms; easing: ease-out; }
                                     init => { if (group.items[0].enter-anim) { self.opacity = 1; } }
                                 group-card := Rectangle {
                                     x: 8px;
@@ -647,10 +662,10 @@ export component AppWindow inherits Window {
                                     if group.kind == "single" : Rectangle {
                                         width: 100%; height: 100%;
                                         for item in group.items : Rectangle {
-width: 100%; height: 100%;
-                                        background: item.id == root.selected-id ? root.c-active : (item.multi-selected ? root.c-hover : (row-ta.has-hover ? root.c-hover : root.c-elev));
-                                        border-radius: 6px; border-width: 1px; border-color: item.id == root.selected-id ? root.c-accent : root.c-border; clip: true;
-                                        if item.id == root.selected-id : Rectangle { x: 0; y: 0; width: 3px; height: 100%; background: root.c-accent; }
+                                        width: 100%; height: 100%;
+                                        background: (item.id == root.selected-id || (row-ta.pressed && row-ta.has-hover)) ? root.c-active : (item.multi-selected ? root.c-hover : (row-ta.has-hover ? root.c-hover : root.c-elev));
+                                        border-radius: 6px; border-width: 1px; border-color: root.c-border; clip: true;
+
                                         if item.id != root.selected-id && item.pinned : Rectangle { x: 0; y: 0; width: 2px; height: 100%; background: root.c-accent; }
                                         if item.multi-selected && item.id != root.selected-id : Rectangle { x: 0; y: 0; width: 3px; height: 100%; background: root.c-accent; }
                                         row-ta := TouchArea {
@@ -686,6 +701,7 @@ width: 100%; height: 100%;
                                             if item.image-thumb : Rectangle {
                                                 height: 90px; horizontal-stretch: 1;
                                                 Rectangle { x: 0; y: 0; width: 140px; height: 90px; border-radius: 4px; background: root.c-elev; clip: true;
+                                                    if item.is-file && item.thumb.width == 0 : Image { x: 55px; y: 18px; width: 30px; height: 30px; source: @image-url("icons/folder-open.svg"); colorize: root.c-muted; }
                                                     Image { width: 100%; height: 100%; image-fit: cover; image-rendering: smooth; source: item.thumb; }
                                                     if item.is-file : Rectangle { y: 64px; width: 100%; height: 26px; background: #00000088;
                                                         Text { text: item.preview; x: 6px; width: parent.width - 12px; height: 100%; vertical-alignment: center; font-size: 10px; color: #ffffff; overflow: elide; }
@@ -705,11 +721,12 @@ width: 100%; height: 100%;
                                         }
                                     }
                                     if group.kind == "images" : Rectangle {
+                                        // Reuse one surface per two-row chunk while scrolling.
+                                        cache-rendering-hint: true;
                                         width: 100%; height: 100%;
-                                        FlexboxLayout {
-                                            width: 100%; height: 100%;
-                                            spacing-horizontal: 8px; spacing-vertical: 8px;
-                                    for item in group.items : GroupImageCard {
+                                    for item[idx] in group.items : GroupImageCard {
+                                        x: Math.mod(idx, max(1, group.cols)) * (group.card-width + 8px);
+                                        y: Math.floor(idx / max(1, group.cols)) * (group.card-width + 38px);
                                         item: item;
                                         selected: item.id == root.selected-id;
                                         multi: item.multi-selected;
@@ -721,9 +738,10 @@ width: 100%; height: 100%;
                                         copy => { root.copy-item(item.id); }
                                         delete => { root.delete-item(item.id); }
                                     }
-                                        }
                                     }
                                     if group.kind == "texts" : Rectangle {
+                                        // Rounded groups already get an offscreen layer through clip.
+                                        cache-rendering-hint: !group.round-top && !group.round-bottom;
                                         width: 100%; height: 100%;
                                         background: root.c-elev; border-width: 1px; border-color: root.c-border; clip: true;
                                         border-top-left-radius: group.round-top ? 6px : 0px;
@@ -746,6 +764,26 @@ width: 100%; height: 100%;
                                 }
                                         }
                                     }
+                                }
+                            }
+                            // One outline shared by text rows and grid cards. ScrollView
+                            // supplies the scroll translation, independent of the animation.
+                            Rectangle {
+                                visible: root.selection-box.height > 0px;
+                                x: root.selection-box.x; y: root.selection-box.y;
+                                width: root.selection-box.width; height: root.selection-box.height;
+                                animate x, y, width, height {
+                                    duration: root.move-ring ? 95ms : 0ms;
+                                    easing: cubic-bezier(0.16, 0.84, 0.28, 1);
+                                }
+                                border-radius: 6px;
+                                border-width: 1.5px;
+                                border-color: root.c-accent;
+                                background: transparent;
+                                Rectangle {
+                                    x: 0px; y: (parent.height - self.height) / 2;
+                                    width: 3px; height: min(28px, parent.height * 0.55);
+                                    border-radius: 1.5px; background: root.c-accent;
                                 }
                             }
                         }
@@ -820,6 +858,7 @@ width: 100%; height: 100%;
 
                 // footer status bar
                 Rectangle {
+                    cache-rendering-hint: !root.gpu-warmup;
                     height: 30px;
                     background: root.c-statusbar;
                     Rectangle { y: 0; width: 100%; height: 1px; background: root.c-border; }
@@ -911,10 +950,6 @@ width: 100%; height: 100%;
                                             HorizontalLayout { cross-axis-alignment: center; height: 44px;
                                                 Text { text: @tr("显示菜单栏图标"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
                                                 ToggleSwitch { checked <=> root.f-show-tray; toggled => { root.settings-save(); } }
-                                            }
-                                            HorizontalLayout { cross-axis-alignment: center; height: 44px;
-                                                Text { text: @tr("显示任务栏图标"); font-size: 13px; color: root.c-text; vertical-alignment: center; horizontal-stretch: 1; }
-                                                ToggleSwitch { checked <=> root.f-show-taskbar; toggled => { root.settings-save(); } }
                                             }
                                         }
                                     }

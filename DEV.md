@@ -43,6 +43,37 @@ Expected tail: `content_ok=200 content_fail=0` and `total=1075 listed=200` on th
 - `ARPEGGIO_SETTINGS_TAB=0..5`
 - `ARPEGGIO_CHECK_UPDATE=1` with settings page to trigger the update check
 - `ARPEGGIO_NO_THUMBS=1` disables thumbnails
+- `ARPEGGIO_PERF=1` writes an opt-in timing trace to `perf.csv` in the selected data directory. Use an isolated directory. Each launch replaces the previous trace.
+
+Trace rows contain the event name, monotonic start time and duration in microseconds. The bounded writer can drop events under load. Sort by start time for parallel work. The `render` event spans Slint rendering callbacks and does not measure compositor presentation. A `snapshot_hit` marks reuse of the loaded query on a warm show. Compare with tracing disabled for idle CPU and memory measurements.
+
+## Windows rendering and latency checks
+
+The default requests FemtoVG via WGPU and Direct3D 12 for transparent composition. For comparisons set `SLINT_BACKEND=winit-femtovg` (OpenGL) or `SLINT_BACKEND=winit-software` before launch. Unset the variable to restore automatic selection. Device or backend selection errors trigger a fallback attempt. A later surface or window creation failure can still require an explicit override.
+
+`src/gpu.rs` supplies the same instance and device to Slint through `unstable-wgpu-30`. Keep Slint on the 1.19 line until the WGPU API and transparent swapchain defaults have been checked on a newer version. The `dx12_init` span covers instance, adapter and device setup through backend selection. Window creation and first pipeline compilation follow separately. DX12 reserves space for 8,192 simultaneous non-sampler bindings. The manual WGPU allocation hint sets 2–4 MiB block sizes for small resources. This is not a limit on total GPU memory. This budget is independent of the thumbnail byte budget. Exercise image-heavy pages when changing it.
+
+During silent DX12 startup, immediately before the offscreen pass, a single out-of-client WM_MOUSEMOVE on the hidden app window primes winit 0.30's lazy keyboard-layout cache through update_modifiers. This does not reposition the pointer or send a keystroke. Check this path against winit's Windows keyboard implementation after upgrades. Compare warm_modifiers and wm_setfocus with show_map in the trace. WM_ACTIVATE includes WM_SETFOCUS, and show_map can include both the synchronous initial render and activation. Do not sum nested spans.
+
+The client surface translates 12 logical pixels and fades over 80 ms. The selection outline follows content geometry over 95 ms. Both respect the Windows client-area animation preference at show time. A second toggle reverses dismissal. Paste bypasses the exit delay so the target can receive focus immediately. Verify grouped text, mixed heights, image columns, key repeat, quick reversal and focus loss when changing the transition.
+
+On a show request Slint sets logical focus on the search field just before window mapping. The prepare_search span measures this step inside show_prepare. Input method resources stay out of the silent startup path. The shared emoji catalog is initialized on first use. Verify that the native window remains hidden during warmup, typing triggers a query after the first and subsequent shows, and idle CPU remains low. Image cards use the same geometry as the selection ring and share a cached surface per two-row chunk. Measure the cost of rebuilding a chunk when thumbnails arrive as well as steady scrolling.
+
+Silent startup schedules one empty offscreen render after 40 ms. The UI thread performs this work and drops the pixel buffer. It skips the warmup if the panel has already opened or a backend was specified explicitly. The trace records this as `gpu_warmup`, including a nested `render`. Measure an immediate hotkey and a hotkey after warmup separately. Also time direct launch from process creation.
+
+For a scroll trace, compare intervals between consecutive `render` starts over the same input window and count `model` events. Each nested `model_reset` indicates a full replacement. An overlapping scroll can preserve the existing rows, but a layout or flag refresh still needs a replacement. On DX12 the next wheel step is queued after rendering. The timer also covers occlusion. Check that wheel events stop after hiding and that the fallback software path works without a notifier.
+
+Sample window message latency separately to include driver stalls outside the callbacks. Keep the display refresh rate, data mix and window size fixed.
+
+### Hidden resource lifetime
+
+A one-shot timer runs after two seconds continuously hidden. Showing the window stops it. The timer releases the Slint list model, detail text and extra thumbnails. It retains the query and geometry, up to 2 MiB of recent thumbnails and the initialized DX12 device. A single offscreen draw on the default DX12 path resolves lazy layer changes. Device polling does not wait on a fence. A snapshot can still require a readback. The timer never runs continuously.
+
+Check `hidden_release` in the timing trace and `gpu_memory` in the diagnostic log with tracing enabled. WGPU reports live allocations and reserved blocks in bytes. These exclude driver and compositor allocations. Measure process working set, private commit and Windows GPU Process Memory counters separately. Check short toggles, a hide longer than two seconds and a show after the 30-second query cache expires.
+
+### Desktop pacing
+
+The default DX12 wheel path invalidates the client area after moving the viewport so a normal WM_PAINT can run without another Slint timer interval. The swapchain still uses vertical sync. Compare timestamp gaps between distinct lists captured from the same test window via Windows Graphics Capture, with the same refresh rate, DPI, input sequence and data. Use an isolated database. Record the capture rate and inter-frame gaps separately from render callback durations.
 
 Screenshot helper lives outside the repo in `.meta/crequency/arpeggio/capture_window.ps1` (Windows `PrintWindow` can be flaky; use flag 0 or a fresh capture if black).
 

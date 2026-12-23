@@ -5,10 +5,12 @@ mod clipboard;
 mod config;
 mod crypto;
 mod diagnostics;
+mod gpu;
 mod highlight;
 mod hotkey;
 mod i18n;
 mod logging;
+mod perf;
 mod platform;
 mod storage;
 

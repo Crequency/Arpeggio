@@ -21,6 +21,8 @@ pub struct Settings {
     pub clear_search_on_show: bool,
     pub silent_start: bool,
     pub show_tray_icon: bool,
+    /// 旧版「显示任务栏图标」开关。主窗口现在始终不进任务栏，此字段仅为兼容
+    /// 旧 settings.json 保留，不再有任何效果。
     pub show_taskbar_icon: bool,
     pub tray_icon_style: String,
     pub auto_start: bool,

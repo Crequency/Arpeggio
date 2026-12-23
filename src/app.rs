@@ -5,7 +5,7 @@ use crate::highlight;
 use crate::hotkey::{parse_hotkey, spawn_hotkeys, HotkeyService, HotkeySpec};
 use crate::platform;
 use crate::storage::{meta_parts_lang, ClipItem, ListQuery, ListResult, Repo};
-use crate::{AppTray, AppWindow, EmojiRow, ItemGroupView, ItemView, Palette};
+use crate::{AppTray, AppWindow, EmojiRow, ItemGroupView, ItemView, Palette, SelectionBox};
 use serde::Deserialize;
 use slint::{ComponentHandle, Image, Model, ModelRc, ModelTracker, SharedString, VecModel, Weak};
 use std::cell::{Cell, RefCell};
@@ -64,10 +64,6 @@ impl Drop for ThreadFlagGuard<'_> {
 
 fn clear_thumb_cache() {
     THUMB_CACHE.with(|cache| cache.borrow_mut().clear());
-}
-
-fn thumb_cached(id: i64) -> bool {
-    THUMB_CACHE.with(|cache| cache.borrow().contains(id))
 }
 
 fn set_tray_gray(gray: bool) {
@@ -173,9 +169,8 @@ pub struct State {
     /// 缩略图像素只在 UI 线程的 THUMB_CACHE；State 里只保留解码任务的元数据。
     pub thumb_pending: HashSet<i64>,
     pub thumb_failed: HashSet<i64>,
-    pub thumb_tx: Option<std::sync::mpsc::Sender<ThumbJob>>,
-    pub emoji: Vec<EmojiEntry>,
-    pub emoji_cats: Vec<String>,
+    thumb_tx: std::sync::mpsc::SyncSender<ThumbJob>,
+    item_index: HashMap<i64, usize>,
     pub emoji_cat: usize,
     pub emoji_skin: usize,
     pub list_page: usize,
@@ -194,7 +189,10 @@ pub struct State {
     pub last_window_pos: Option<(i32, i32)>,
     pub last_space_at: Option<Instant>,
     pub space_token: u64,
-    pub click_token: u64,
+    snapshot: Option<(ListQueryKey, Instant)>,
+    activation_gen: u64,
+    transfer: u64,
+    detail_request: u64,
     pub skip_next_show_reset: bool,
     pub item_geom: HashMap<i64, (f32, f32)>,
     pub enter_anim: bool,
@@ -272,12 +270,7 @@ fn decode_image_rgba(data: &[u8], max: u32) -> Option<(u32, u32, Vec<u8>)> {
     if w == 0 || h == 0 {
         return None;
     }
-    Some((w, h, small.as_raw().clone()))
-}
-
-fn image_from_png(data: &[u8], max: u32) -> Option<Image> {
-    let (w, h, raw) = decode_image_rgba(data, max)?;
-    Some(image_from_rgba(w, h, &raw))
+    Some((w, h, small.into_raw()))
 }
 
 fn is_image_file_name(name: &str) -> bool {
@@ -380,9 +373,13 @@ impl<V> ByteBudgetCache<V> {
 
     /// 在不动 protected 条目的前提下淘汰最久未用的条目，直到满足预算或没有可淘汰项。
     fn trim(&mut self, protected: &HashSet<i64>) -> Vec<i64> {
+        self.trim_to(self.budget_bytes, protected)
+    }
+
+    fn trim_to(&mut self, limit: usize, protected: &HashSet<i64>) -> Vec<i64> {
         let mut evicted = Vec::new();
         let mut i = 0;
-        while self.total_bytes > self.budget_bytes && i < self.order.len() {
+        while self.total_bytes > limit && i < self.order.len() {
             let id = self.order[i];
             if protected.contains(&id) {
                 i += 1;
@@ -404,7 +401,10 @@ fn load_thumb_pixels(path: &str, persist_sidecar: bool) -> Option<(u32, u32, Vec
     let p = std::path::Path::new(path);
     let thumb_path = p.with_extension("thumb.png");
     let (mut from_thumb, mut decoded) = (false, None);
-    if let Ok(bytes) = std::fs::read(&thumb_path) {
+    if let Some(bytes) = persist_sidecar
+        .then(|| std::fs::read(&thumb_path).ok())
+        .flatten()
+    {
         if let Some(v) = decode_image_rgba(&bytes, 280) {
             decoded = Some(v);
             from_thumb = true;
@@ -420,137 +420,88 @@ fn load_thumb_pixels(path: &str, persist_sidecar: bool) -> Option<(u32, u32, Vec
     Some((w, h, raw))
 }
 
+// Only two slots exist, including callbacks awaiting the UI. Refill from the
+// current viewport so a fast fling never queues a backlog of offscreen images.
+const THUMB_WORKERS: usize = 2;
 fn spawn_thumb_worker(
-    rx: std::sync::mpsc::Receiver<ThumbJob>,
     weak: Weak<AppWindow>,
     st: Arc<Mutex<State>>,
     repo: Arc<Mutex<Repo>>,
+    rx: Arc<Mutex<std::sync::mpsc::Receiver<ThumbJob>>>,
 ) {
+    let state = Arc::downgrade(&st);
     std::thread::spawn(move || {
         platform::lower_current_thread_priority();
-        while let Ok(first) = rx.recv() {
-            let mut jobs = vec![first];
-            while jobs.len() < 4 {
-                match rx.try_recv() {
-                    Ok(j) => jobs.push(j),
-                    Err(_) => break,
-                }
-            }
-            // 先把需要读库的 file 行解析成实际图片路径。Repo 锁只在这一次批量解析里
-            // 持有，解析完立刻释放；下面的解码（可能很慢）绝不持任何锁。
-            // 解析失败与解码失败语义一致：id 进 thumb_failed，窗口变化不会反复重试。
-            let needs_repo = jobs
-                .iter()
-                .any(|j| matches!(&j.source, ThumbSource::ClipId(_)));
-            let paths: Vec<Option<String>> = if needs_repo {
-                let repo = repo.lock().unwrap();
-                jobs.iter()
-                    .map(|j| match &j.source {
-                        ThumbSource::Path(p) => Some(p.clone()),
-                        ThumbSource::ClipId(id) => file_image_path_from_repo(&repo, *id),
-                    })
-                    .collect()
-            } else {
-                jobs.iter()
-                    .map(|j| match &j.source {
-                        ThumbSource::Path(p) => Some(p.clone()),
-                        ThumbSource::ClipId(_) => None,
-                    })
-                    .collect()
+        loop {
+            let next = rx.lock().unwrap().recv();
+            let Ok(job) = next else { break };
+            let _span = crate::perf::span("decode");
+            let id = job.id;
+            let path = match job.source {
+                ThumbSource::Path(p) => Some(p),
+                ThumbSource::ClipId(id) => file_image_path_from_repo(&repo.lock().unwrap(), id),
             };
-            let mut results = Vec::new();
-            let mut failed = Vec::new();
-            // 一批最多 4 张图，并行解码（均继承 worker 的 BelowNormal 优先级）。
-            std::thread::scope(|scope| {
-                let handles: Vec<_> = jobs
-                    .iter()
-                    .zip(paths.iter())
-                    .map(|(job, path)| {
-                        let persist = job.persist;
-                        scope.spawn(move || {
-                            platform::lower_current_thread_priority();
-                            path.as_deref().and_then(|p| load_thumb_pixels(p, persist))
-                        })
-                    })
-                    .collect();
-                for (job, handle) in jobs.iter().zip(handles) {
-                    match handle.join() {
-                        Ok(Some(v)) => results.push((job.id, v)),
-                        _ => failed.push(job.id),
-                    }
-                }
-            });
-            // 解码结果不写 State：raw 通过事件循环送回 UI 线程，在那里转成 slint::Image
-            // 插入唯一的 THUMB_CACHE。跨线程只传 Vec<u8>，Image 始终留在 UI 线程。
-            // 每批独立投递，不再用全局 bool 合并（否则后到批次的结果会被丢弃）。
-            let weak2 = weak.clone();
-            let st2 = st.clone();
-            let job_ids: Vec<i64> = jobs.iter().map(|job| job.id).collect();
+            let raw = path
+                .as_deref()
+                .and_then(|p| load_thumb_pixels(p, job.persist));
+            let weak = weak.clone();
+            let state = state.clone();
+
             if slint::invoke_from_event_loop(move || {
-                if let Some(ui) = weak2.upgrade() {
-                    apply_thumb_results(&ui, &st2, results, failed);
-                } else {
-                    let mut s = st2.lock().unwrap();
-                    for id in job_ids {
-                        s.thumb_pending.remove(&id);
-                    }
-                    for id in failed {
-                        s.thumb_pending.remove(&id);
-                        s.thumb_failed.insert(id);
+                let (Some(ui), Some(st)) = (weak.upgrade(), state.upgrade()) else {
+                    return;
+                };
+                let valid = {
+                    let mut s = st.lock().unwrap();
+
+                    s.thumb_pending.remove(&id);
+                    s.snapshot_matches()
+                        && s.item_index.contains_key(&id)
+                        && s.page == PAGE_MAIN
+                        && WINDOW_VISIBLE.load(Ordering::Relaxed)
+                };
+                if valid {
+                    if let Some((w, h, pixels)) = raw {
+                        let visible = visible_window_ids();
+                        if visible.contains(&id) {
+                            let img = image_from_rgba(w, h, &pixels);
+                            THUMB_CACHE.with(|cache| {
+                                cache.borrow_mut().insert(
+                                    id,
+                                    img.clone(),
+                                    thumb_image_bytes(w, h),
+                                    &visible,
+                                );
+                            });
+                            patch_thumbnail(&ui.get_groups(), id, img);
+                        }
+                    } else {
+                        st.lock().unwrap().thumb_failed.insert(id);
                     }
                 }
+                schedule_visible_thumbs(&st);
             })
             .is_err()
             {
-                // 事件循环已退出：只清理 pending，进程随后结束。
-                let mut s = st.lock().unwrap();
-                for job in &jobs {
-                    s.thumb_pending.remove(&job.id);
-                }
+                break;
             }
         }
     });
 }
 
-/// Worker 解码结果回到 UI 线程：更新 pending/failed 元数据，把 raw 转成
-/// slint::Image 插入唯一的 THUMB_CACHE；raw 随本次调用结束释放。
-fn apply_thumb_results(
-    ui: &AppWindow,
-    st: &Arc<Mutex<State>>,
-    results: Vec<(i64, (u32, u32, Vec<u8>))>,
-    failed: Vec<i64>,
-) {
-    let mut accepted: Vec<(i64, (u32, u32, Vec<u8>))> = Vec::new();
-    {
-        let mut s = st.lock().unwrap();
-        for id in failed {
-            s.thumb_pending.remove(&id);
-            s.thumb_failed.insert(id);
-        }
-        for (id, raw) in results {
-            s.thumb_pending.remove(&id);
-            // 结果回来前条目已删除/列表已换：不能把已删除条目重新塞回缓存。
-            // 仍在同一份 s.items 里的条目（即使已滚出可见窗口）照常缓存。
-            if !s.items.iter().any(|it| it.id == id) {
-                continue;
-            }
-            s.thumb_failed.remove(&id);
-            accepted.push((id, raw));
+// Window groups can share their items with the pixel-free layout model.
+// Detach just the affected group before sending a single row notification.
+fn patch_thumbnail(groups: &ModelRc<ItemGroupView>, id: i64, img: Image) {
+    let _span = crate::perf::span("thumb_patch");
+    for (index, mut group) in groups.iter().enumerate() {
+        if let Some(row) = group.items.iter().position(|it| it.id as i64 == id) {
+            let mut items: Vec<_> = group.items.iter().collect();
+            items[row].thumb = img;
+            group.items = ModelRc::new(VecModel::from(items));
+            groups.set_row_data(index, group);
+            return;
         }
     }
-    if accepted.is_empty() {
-        return;
-    }
-    let protected = visible_window_ids();
-    THUMB_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        for (id, (w, h, raw)) in accepted {
-            let image = image_from_rgba(w, h, &raw);
-            cache.insert(id, image, thumb_image_bytes(w, h), &protected);
-            // raw 在这里释放；缓存里只留 Image 共享的像素缓冲。
-        }
-    });
-    refresh_visible_thumb_views(ui, st);
 }
 
 fn make_view(
@@ -704,8 +655,7 @@ fn item_count_model(len: usize) -> ModelRc<ItemView> {
 /// 分页追加时，旧列表里从哪一项开始可能因新页而改变：
 /// - 追加同 kind 的文本/代码：只有末尾 chunk 及其之后的项受影响（chunk 从原 run 起点每
 ///   TEXT_CHUNK 条切，前一块的 round_bottom/gap_bottom 也可能因此改变）；
-/// - 追加同 kind 的图片：整个末尾图片 run 的 `image_grid_layout` 列数/卡片宽度依赖
-///   run 总长度，整段重排；
+/// - 连续图片仅在列数改变时整段重排，否则复用完整前缀。
 /// - 其他情况（kind 不同、不可成组的 kind）：旧项不变，只需追加新项。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct AppendPlan {
@@ -713,6 +663,8 @@ struct AppendPlan {
     /// 重建起点落在既有文本 run 中间（不是该 run 的首个 chunk），首块 round_top
     /// 必须沿用原 run 的 false。
     continues_text_run: bool,
+    // 完整图片段的长度，用于保证尾块与前缀的列宽一致。
+    image_run: Option<usize>,
 }
 
 fn plan_incremental_append(old: &[ClipItem], appended: &[ClipItem]) -> Option<AppendPlan> {
@@ -724,6 +676,7 @@ fn plan_incremental_append(old: &[ClipItem], appended: &[ClipItem]) -> Option<Ap
         return Some(AppendPlan {
             from: old.len(),
             continues_text_run: false,
+            image_run: None,
         });
     }
     let mut run_start = old.len() - 1;
@@ -732,16 +685,25 @@ fn plan_incremental_append(old: &[ClipItem], appended: &[ClipItem]) -> Option<Ap
     }
     let run_len = old.len() - run_start;
     if last_kind == "image" {
+        let total = run_len + appended.iter().take_while(|it| it.kind == "image").count();
+        let cols = image_grid_layout(total).0;
+        let chunk = cols * IMAGE_CHUNK_ROWS;
+        let keep = if image_grid_layout(run_len).0 == cols {
+            (run_len - 1) / chunk * chunk
+        } else {
+            0
+        };
         return Some(AppendPlan {
-            from: run_start,
+            from: run_start + keep,
             continues_text_run: false,
+            image_run: Some(total),
         });
     }
-    // 文本/代码 run 从 run 起点按 TEXT_CHUNK 切块；只有最后一块可能被追加拉长/改变。
     let last_chunk_start = run_start + ((run_len - 1) / TEXT_CHUNK) * TEXT_CHUNK;
     Some(AppendPlan {
         from: last_chunk_start,
         continues_text_run: last_chunk_start > run_start,
+        image_run: None,
     })
 }
 
@@ -768,23 +730,6 @@ fn window_needs_resend(window_end: usize, cut: usize) -> bool {
     window_end > cut
 }
 
-/// 增量追加可复用前缀的必要条件：前缀内 file 行的 image_thumb 占位必须仍与
-/// 缓存一致（缩略图有无会改行高与几何）。`cached` 由调用方注入，生产路径传
-/// THUMB_CACHE，单测可传假缓存。返回 true 表示前缀布局已漂移、必须回退全量。
-fn prefix_layout_drift(groups: &[ItemGroupView], cut: usize, cached: impl Fn(i64) -> bool) -> bool {
-    for g in groups.iter().take(cut) {
-        for k in 0..g.items.row_count() {
-            let Some(it) = g.items.row_data(k) else {
-                return true;
-            };
-            if it.kind == "file" && it.image_thumb != cached(it.id as i64) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 /// 按既有规则把 ItemView 切成 ListView 的 group：文本/代码每 8 条一块，图片整段按
 /// image_grid_layout 定列数与卡片宽度后每 cols*2 条一块，其余单条成组。
 /// `first_run_continues` 只在增量重建“从某个文本/代码 run 中间开始”的后缀时为 true，
@@ -793,6 +738,7 @@ fn build_groups(
     views: &[ItemView],
     group_kinds: &[&'static str],
     first_run_continues: bool,
+    first_image_run: Option<usize>,
 ) -> Vec<ItemGroupView> {
     debug_assert_eq!(views.len(), group_kinds.len());
     let mut groups: Vec<ItemGroupView> = Vec::new();
@@ -836,7 +782,11 @@ fn build_groups(
                 }
             }
             "images" => {
-                let (cols, card_w) = image_grid_layout(n);
+                let (cols, card_w) = image_grid_layout(if gi == 0 {
+                    first_image_run.unwrap_or(n)
+                } else {
+                    n
+                });
                 let ch = card_w + 30.0;
                 let mut p = gi;
                 while p < gj {
@@ -928,7 +878,7 @@ fn layout_all_groups(
     views: &[ItemView],
     group_kinds: &[&'static str],
 ) -> (Vec<ItemGroupView>, HashMap<i64, (f32, f32)>, f32) {
-    let mut groups = build_groups(views, group_kinds, false);
+    let mut groups = build_groups(views, group_kinds, false, None);
     if let Some(first) = groups.first_mut() {
         first.gap_top = 8.0;
     }
@@ -943,9 +893,9 @@ fn append_group_layout(
     groups: &mut Vec<ItemGroupView>,
     suffix_views: &[ItemView],
     suffix_kinds: &[&'static str],
-    from: usize,
-    continues_text_run: bool,
+    plan: AppendPlan,
 ) -> Option<(usize, HashMap<i64, (f32, f32)>, f32)> {
+    let from = plan.from;
     let cut = group_cut_at_item(groups, from)?;
     let start_y = if cut == 0 {
         0.0
@@ -953,7 +903,12 @@ fn append_group_layout(
         let prev = &groups[cut - 1];
         prev.offset_y + prev.gap_top + (prev.height + prev.gap_bottom)
     };
-    let mut suffix = build_groups(suffix_views, suffix_kinds, continues_text_run);
+    let mut suffix = build_groups(
+        suffix_views,
+        suffix_kinds,
+        plan.continues_text_run,
+        plan.image_run,
+    );
     if from == 0 {
         if let Some(first) = suffix.first_mut() {
             first.gap_top = 8.0;
@@ -1054,7 +1009,7 @@ fn preview_is_image_file(preview: &str) -> bool {
 /// 从一条已打开的记录里解出 file 条目的图片路径。
 ///
 /// 会持 Repo 锁做 SQLite 读 + AES 解密，因此调用方不得同时持有 State 锁；
-/// worker 用它做淘汰后的补图解析，UI 线程只允许在已经释放 State 锁的渲染路径里用。
+/// 仅在缩略图工作线程执行。
 fn file_image_path_from_repo(repo: &Repo, id: i64) -> Option<String> {
     let content = repo.get_content(id).map(|x| x.1).ok()?;
     let text = String::from_utf8(content).ok()?;
@@ -1066,59 +1021,8 @@ fn file_image_path_from_repo(repo: &Repo, id: i64) -> Option<String> {
     }
 }
 
-/// 单图片文件：读取解密后的文件路径并生成缩略图（每轮最多 4 个，避免首屏解密放大）。
-/// `candidates` 按列表顺序给出 (id, preview)。解析路径时要短暂持 Repo 锁，调用方
-/// 不得持有 State 锁。像素直接进入 UI 线程唯一的 THUMB_CACHE，State 不再保存 raw。
-fn preload_file_thumbs<'a>(
-    repo: &Arc<Mutex<Repo>>,
-    candidates: impl IntoIterator<Item = (i64, &'a str)>,
-) -> Vec<i64> {
-    if !thumbs_enabled() {
-        return Vec::new();
-    }
-    let mut file_budget = 4usize;
-    let protected = visible_window_ids();
-    let mut decoded = Vec::new();
-    for (id, preview) in candidates {
-        if file_budget == 0 {
-            break;
-        }
-        if thumb_cached(id) || !preview_is_image_file(preview) {
-            continue;
-        }
-        let path = {
-            let repo = repo.lock().unwrap();
-            file_image_path_from_repo(&repo, id)
-        };
-        let Some(path) = path else { continue };
-        if let Some((w, h, raw)) = load_thumb_pixels(&path, false) {
-            let image = image_from_rgba(w, h, &raw);
-            THUMB_CACHE.with(|cache| {
-                cache
-                    .borrow_mut()
-                    .insert(id, image, thumb_image_bytes(w, h), &protected);
-            });
-            decoded.push(id);
-            file_budget -= 1;
-        }
-    }
-    decoded
-}
-
-/// 增量追加只为本轮会重建的 suffix 挑预解码候选：file 行且未缓存、未失败。
-/// 前缀视图的 image_thumb 已固化在旧 group 里；若也替前缀预解码，缓存会先
-/// 出现条目而旧占位仍是 false，随后的一致性校验就会迫使整表回退。前缀的
-/// 占位保持原样，由后续全量重建按缓存重新判定。
-fn incremental_thumb_candidates<'a>(
-    suffix: &'a [ClipItem],
-    cached: impl Fn(i64) -> bool,
-    failed: &HashSet<i64>,
-) -> Vec<(i64, &'a str)> {
-    suffix
-        .iter()
-        .filter(|it| it.kind == "file" && !cached(it.id) && !failed.contains(&it.id))
-        .map(|it| (it.id, it.preview.as_str()))
-        .collect()
+fn thumbnail_slot(it: &ClipItem) -> bool {
+    it.kind == "image" || (it.kind == "file" && preview_is_image_file(&it.preview))
 }
 
 /// 只为当前虚拟窗口里仍缺缩略图的条目排解码任务。
@@ -1126,7 +1030,7 @@ fn incremental_thumb_candidates<'a>(
 /// thumb_failed（真实解码失败）与 thumb_pending（在飞）仍会阻止重复排队。
 fn schedule_visible_thumbs(st: &Arc<Mutex<State>>) {
     let visible = visible_window_thumbs();
-    if visible.is_empty() {
+    if visible.is_empty() || !WINDOW_VISIBLE.load(Ordering::Relaxed) || !thumbs_enabled() {
         return;
     }
     let ready: HashSet<i64> = THUMB_CACHE.with(|cache| {
@@ -1140,12 +1044,11 @@ fn schedule_visible_thumbs(st: &Arc<Mutex<State>>) {
     // 只收集任务，不做任何图片路径解析：file 行的路径要走 SQLite 读 + AES 解密，
     // 放在这里会持着 State 锁抢 Repo 锁、卡住 UI。路径留给 worker 解析。
     let mut s = st.lock().unwrap();
+    if s.page != PAGE_MAIN || !s.snapshot_matches() || s.thumb_pending.len() >= THUMB_WORKERS {
+        return;
+    }
     let mut jobs = Vec::new();
-    for it in &s.items {
-        let id = it.id;
-        let Some(&expects_thumb) = visible.get(&id) else {
-            continue;
-        };
+    for (id, expects_thumb) in visible {
         if !expects_thumb
             || ready.contains(&id)
             || s.thumb_failed.contains(&id)
@@ -1153,15 +1056,18 @@ fn schedule_visible_thumbs(st: &Arc<Mutex<State>>) {
         {
             continue;
         }
+        let Some(&index) = s.item_index.get(&id) else {
+            continue;
+        };
+        let Some(it) = s.items.get(index).filter(|it| it.id == id) else {
+            continue;
+        };
         let (source, persist) = match it.kind.as_str() {
             "image" => {
                 let persist =
                     std::path::Path::new(&it.image_path).parent() == Some(s.paths.images.as_path());
                 (ThumbSource::Path(it.image_path.clone()), persist)
             }
-            // 图片文件只有在本轮 render 已按“大缩略图”布局（image_thumb=true）时才
-            // 能在淘汰后回填；否则 86px 的紧凑行里塞缩略图会破坏既有几何。
-            // preview 的文件名判断是纯内存的，可以在这里先做；真实路径交给 worker。
             "file" => {
                 if !preview_is_image_file(&it.preview) {
                     continue;
@@ -1176,10 +1082,14 @@ fn schedule_visible_thumbs(st: &Arc<Mutex<State>>) {
             persist,
         });
     }
+    jobs.sort_by_key(|j| s.item_index[&j.id]);
     for job in jobs {
-        s.thumb_pending.insert(job.id);
-        if let Some(tx) = &s.thumb_tx {
-            let _ = tx.send(job);
+        if s.thumb_pending.len() >= THUMB_WORKERS {
+            break;
+        }
+        let id = job.id;
+        if s.thumb_tx.try_send(job).is_ok() {
+            s.thumb_pending.insert(id);
         }
     }
 }
@@ -1266,6 +1176,41 @@ fn reconcile_window_flags(window: &mut [ItemGroupView]) -> bool {
     any_changed
 }
 
+// Content coordinates keep the ring attached to the list during a wheel fling.
+fn selection_box(groups: &[ItemGroupView], id: i64, y: f32, height: f32) -> Option<SelectionBox> {
+    let idx = groups.partition_point(|g| g.offset_y <= y).checked_sub(1)?;
+    let g = &groups[idx];
+    let (x, width) = if g.kind == "images" {
+        let k = g.items.iter().position(|it| it.id as i64 == id)?;
+        let col = k % g.cols.max(1) as usize;
+        (8. + col as f32 * (g.card_width + 8.), g.card_width)
+    } else {
+        (8., 678.)
+    };
+    Some(SelectionBox {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
+fn sync_selection(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64, moving: bool) {
+    let geom = st.lock().unwrap().item_geom.get(&id).copied();
+    let target =
+        geom.and_then(|(y, h)| VIRTUAL_LIST.with(|v| selection_box(&v.borrow().groups, id, y, h)));
+    let old = ui.get_selection_box();
+    let rect = target.unwrap_or_default();
+    let animate = moving
+        && ui.get_motion_enabled()
+        && old.height > 0.
+        && rect.height > 0.
+        && (old.y - rect.y).abs() < ui.get_main_viewport_height();
+    ui.set_move_ring(animate);
+    ui.set_selection_box(rect);
+    ui.set_selected_id(id.min(i32::MAX as i64) as i32);
+}
+
 /// 纯 UI 状态变化（选中集合 / 收藏星标）后的窗口局部刷新。
 /// 只把当前虚拟窗口的 ItemView 字段校正后重发这一个窗口：不重建 groups、不克隆
 /// 全部 items、不重算内容高度与 item_geom；数据/顺序/分组变化仍走 render_items。
@@ -1283,7 +1228,7 @@ fn refresh_window_flags(ui: &AppWindow, st: &Arc<Mutex<State>>) {
         (s.selected_id, count)
     };
     let scroll_y = ui.get_main_scroll_y();
-    ui.set_selected_id(selected_id.min(i32::MAX as i64) as i32);
+    sync_selection(ui, st, selected_id, true);
     ui.set_selected_count(selected_count);
     // 先把当前窗口内的 groups 就地校正（保持 side-model 与选择一致）。只有
     // multi/favorite 字段真的变了才重发窗口模型：字段没变时 Slint 依据根
@@ -1327,12 +1272,6 @@ fn trim_thumb_cache_to_visible() {
     }
 }
 
-/// 缩略图缓存更新：只刷新当前可见窗口的 ItemView.thumb，不重建全表视图模型。
-fn refresh_visible_thumb_views(ui: &AppWindow, st: &Arc<Mutex<State>>) {
-    let _ = apply_virtual_window(ui, true);
-    schedule_visible_thumbs(st);
-}
-
 /// 主列表视口高度：首次布局前 Slint 可能还报告 0，沿用既有的 600px 估计。
 fn effective_main_viewport_height(vh: f32) -> f32 {
     if vh > 0.0 {
@@ -1342,12 +1281,17 @@ fn effective_main_viewport_height(vh: f32) -> f32 {
     }
 }
 
+/// 内容坐标允许的最大滚动偏移：内容不足一屏时为 0。
+fn max_main_scroll_y(content_height: f32, viewport_height: f32) -> f32 {
+    (content_height - viewport_height).max(0.0)
+}
+
 /// 把内容坐标的滚动偏移夹回 `[0, (content_height - viewport_height).max(0)]`。
 /// 返回 (夹后的 y, 是否越界需要回写 main-scroll-y)。内容变短后旧的深滚动值
 /// 不再合法，必须先夹紧再选虚拟窗口，否则 partition_point 会得到空窗口。
 fn clamp_main_scroll_y(raw_y: f32, content_height: f32, viewport_height: f32) -> (f32, bool) {
-    let max_y = (content_height - viewport_height).max(0.0);
-    let y = if raw_y.is_nan() || max_y.is_nan() {
+    let max_y = max_main_scroll_y(content_height, viewport_height);
+    let y = if raw_y.is_nan() {
         0.0
     } else {
         raw_y.clamp(0.0, max_y)
@@ -1355,6 +1299,393 @@ fn clamp_main_scroll_y(raw_y: f32, content_height: f32, viewport_height: f32) ->
     (y, y != raw_y)
 }
 
+// ─────────────────────────── 鼠标滚轮平滑滚动 ───────────────────────────
+//
+// 主列表的滚轮由 platform 的常驻窗口子类在 winit 之前截获（platform::install_wheel_hook）：
+// 命中列表视口时吞掉原始 WM_MOUSEWHEEL，改由下面的控制器推进 main-scroll-y。
+//   · 每个 notch 只累积到 target（不重启动画），连续滚轮平滑累加，最终准确落位；
+//   · 跟随绘制或由定时器按实测 dt 做指数缓动逼近 target：单调、不过冲，到阈值内吸附并停表；
+//   · 每帧拿 main-scroll-y 的真实值与上次写出的值比对，发现被外部改写（滚动条拖动、
+//     键盘 ensure_selected_visible、回顶部按钮、reload 夹紧）就放弃动画并对齐真实值。
+// 只影响鼠标滚轮：滚动条、键盘导航、选择、缩略图窗口化仍走原来的路径。
+
+/// 每个滚轮 notch 对应的内容位移（像素）。winit 把 1 notch 换算成 60px
+/// （见 i-slint-backend-winit 的 LineDelta * 60），保持一致，平滑后总行程不变。
+const WHEEL_PX_PER_NOTCH: f32 = 60.0;
+/// 指数缓动的时间常数（秒）。55 ms 时约 127 ms 走完单格的 90%。
+const WHEEL_SMOOTH_TAU: f32 = 0.055;
+/// 不支持帧通知的后端沿用定时采样。
+const WHEEL_SMOOTH_TICK_MS: u64 = 8;
+/// 单帧 dt 上限：卡顿/断点后的第一帧不要一口气吃掉整段距离。
+const WHEEL_SMOOTH_MAX_DT: f32 = 0.05;
+/// 与目标的剩余距离小于该值（像素）即吸附并停表。
+const WHEEL_SNAP_PX: f32 = 0.5;
+/// 判断 main-scroll-y 被外部改写的最小差异（像素）。
+const SCROLL_EXTERNAL_EPS: f32 = 0.25;
+/// 主列表视口底边到窗口底边的距离 = 底部状态栏高度（对应 ui/app.slint 的 footer 30px）。
+/// 只用于判断滚轮是否落在列表视口内；UI 改状态栏高度时同步改这里。
+const MAIN_STATUS_BAR_H: f32 = 30.0;
+
+/// 滚轮增量（platform 的 wParam 尺度，1 notch = 120）→ notch 数。正 = 向上滚。
+fn wheel_delta_to_notches(delta: i32) -> f32 {
+    delta as f32 / platform::WHEEL_DELTA_UNIT as f32
+}
+
+/// 帧率无关的缓动系数：dt 越大越接近 1，恒 < 1，因此永远不会越过 target。
+fn wheel_ease_factor(dt: f32) -> f32 {
+    let dt = if dt.is_finite() {
+        dt.clamp(0.0, WHEEL_SMOOTH_MAX_DT)
+    } else {
+        0.0
+    };
+    if dt <= 0.0 {
+        return 0.0;
+    }
+    (1.0 - (-dt / WHEEL_SMOOTH_TAU).exp()).clamp(0.0, 1.0)
+}
+
+/// 内容坐标的滚动值归一化：向下为正，非有限值按 0 处理。
+fn normalize_scroll_y(y: f32) -> f32 {
+    if y.is_finite() {
+        y.max(0.0)
+    } else {
+        0.0
+    }
+}
+
+/// 滚轮平滑滚动的纯逻辑：不碰 Slint，只做数值推进，便于单测。
+/// 坐标统一用内容坐标 y（向下为正），写回 UI 时取负。
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct WheelSmoother {
+    /// 当前动画位置（内容坐标）。
+    current: f32,
+    /// 目标位置：滚轮 notch 累积在这里，不随每帧重算。
+    target: f32,
+    /// 最近一次写进 main-scroll-y 的位置，用来识别外部改写。
+    emitted: f32,
+    /// 尚未并入 target 的 notch（正 = 向上滚）。
+    pending_notches: f32,
+}
+
+impl WheelSmoother {
+    fn new() -> Self {
+        Self {
+            current: 0.0,
+            target: 0.0,
+            emitted: 0.0,
+            pending_notches: 0.0,
+        }
+    }
+
+    /// 观测 main-scroll-y 的真实值。与上次写出的值不同即视为外部改写：动画放弃，
+    /// current/target 对齐真实值；尚未并入的 notch 保留，下一帧从新基准继续。
+    /// 返回是否检测到外部改写。
+    fn observe(&mut self, actual: f32) -> bool {
+        let actual = normalize_scroll_y(actual);
+        if (actual - self.emitted).abs() <= SCROLL_EXTERNAL_EPS {
+            return false;
+        }
+        self.current = actual;
+        self.target = actual;
+        self.emitted = actual;
+        true
+    }
+
+    /// 累积滚轮 notch（正 = 向上滚 → 内容 y 减小）。在下一帧并入 target。
+    fn push_wheel_notches(&mut self, notches: f32) {
+        if notches.is_finite() {
+            self.pending_notches += notches;
+        }
+    }
+
+    /// 还有没有待走的距离或待并入的 notch。
+    fn has_work(&self) -> bool {
+        self.pending_notches != 0.0 || (self.target - self.current).abs() > WHEEL_SNAP_PX
+    }
+
+    /// 外部路径接管滚动（回顶部、键盘、reload 夹紧）：对齐真实值并丢弃累积。
+    fn cancel(&mut self, actual: f32) {
+        let actual = normalize_scroll_y(actual);
+        self.current = actual;
+        self.target = actual;
+        self.emitted = actual;
+        self.pending_notches = 0.0;
+    }
+
+    /// 推进一帧。返回要写入 main-scroll-y 的内容坐标 y（调用方写 `-y`）；
+    /// None 表示已收敛，可以停表。
+    fn step(&mut self, dt: f32, max_y: f32) -> Option<f32> {
+        let max_y = if max_y.is_finite() {
+            max_y.max(0.0)
+        } else {
+            0.0
+        };
+        if self.pending_notches != 0.0 {
+            let px = self.pending_notches * WHEEL_PX_PER_NOTCH;
+            self.pending_notches = 0.0;
+            if px.is_finite() {
+                // 正 notch = 向上 = 内容 y 变小。
+                // Cancel outstanding travel on reversal so the first frame follows the hand.
+                if (self.target - self.current) * px > 0.0 {
+                    self.target = self.current;
+                }
+                self.target -= px;
+            }
+        }
+        // 内容高度变化（变短/变长）后 target 可能越界，每帧重新夹紧。
+        self.target = self.target.clamp(0.0, max_y);
+        self.current = self.current.clamp(0.0, max_y);
+        let remaining = self.target - self.current;
+        if remaining.abs() > WHEEL_SNAP_PX {
+            self.current = (self.current + remaining * wheel_ease_factor(dt)).clamp(0.0, max_y);
+            if (self.target - self.current).abs() <= WHEEL_SNAP_PX {
+                self.current = self.target;
+            }
+        } else {
+            // 已经落在吸附阈值内：直接贴合目标，避免尾段无限逼近。
+            self.current = self.target;
+        }
+        if (self.target - self.current).abs() <= WHEEL_SNAP_PX && self.current == self.emitted {
+            // 已到位且没有新的位移要写：收敛，可以停表。
+            return None;
+        }
+        self.emitted = self.current;
+        Some(self.current)
+    }
+}
+
+thread_local! {
+    static WHEEL_FRAME_PACED: Cell<bool> = const { Cell::new(false) };
+    static WHEEL_SMOOTH: RefCell<WheelSmoother> = RefCell::new(WheelSmoother::new());
+    /// 只在动画进行中运行；收敛后立刻 stop，不常驻唤醒事件循环。
+    static WHEEL_TIMER: RefCell<Option<slint::Timer>> = RefCell::new(None);
+    /// 定时器回调必须 'static 且不能捕获 Rc，改从线程本地取 UI 弱引用。
+    static WHEEL_UI: RefCell<Option<Weak<AppWindow>>> = RefCell::new(None);
+    /// 上一帧时刻，用于按实测 dt 做帧率无关缓动。
+    static WHEEL_LAST_TICK: Cell<Option<Instant>> = Cell::new(None);
+    /// 窗口缩放因子缓存：滚轮子类回调位于窗口过程内，不能安全地调 Slint 的
+    /// window API（winit 正在消息分发中持有窗口状态锁），所以在 show_panel /
+    /// viewport_scrolled / pump 这些安全上下文里缓存一份。
+    static WHEEL_SCALE: Cell<f32> = Cell::new(1.0);
+}
+
+fn cache_wheel_scale(ui: &AppWindow) {
+    let scale = ui.window().scale_factor();
+    if scale.is_finite() && scale > 0.0 {
+        WHEEL_SCALE.with(|cell| cell.set(scale));
+    }
+}
+
+/// 滚轮是否落在主列表视口内。客户区坐标是物理像素，Slint 长度是逻辑像素。
+/// 只在主页面、列表可见、且没有弹层盖住列表时接管。
+fn wheel_hits_main_list(ui: &AppWindow, x: i32, y: i32, width: i32, height: i32) -> bool {
+    if ui.get_page() != PAGE_MAIN || ui.get_loading() {
+        return false;
+    }
+    // 右键菜单/详情/确认框/备注框盖在列表上时，滚轮不该穿透到列表。
+    if ui.get_ctx_visible()
+        || ui.get_detail_visible()
+        || ui.get_confirm_visible()
+        || ui.get_note_visible()
+    {
+        return false;
+    }
+    let vh = ui.get_main_viewport_height();
+    if !(vh > 0.0) || width <= 0 || height <= 0 {
+        return false;
+    }
+    let cached = WHEEL_SCALE.with(|cell| cell.get());
+    let scale = if cached.is_finite() && cached > 0.0 {
+        cached
+    } else {
+        1.0
+    };
+    let logical_w = width as f32 / scale;
+    let logical_h = height as f32 / scale;
+    let px = x as f32 / scale;
+    let py = y as f32 / scale;
+    let bottom = logical_h - MAIN_STATUS_BAR_H;
+    let top = bottom - vh;
+    px >= 0.0 && px <= logical_w && py >= top && py <= bottom
+}
+
+/// 安装/刷新滚轮钩子。只在主窗口已经存在（show 之后）时调用；重复调用安全。
+fn install_smooth_wheel(ui: &AppWindow) {
+    let hwnd = platform::our_window();
+    if hwnd == 0 {
+        return;
+    }
+    WHEEL_UI.with(|cell| *cell.borrow_mut() = Some(ui.as_weak()));
+    cache_wheel_scale(ui);
+    let weak = ui.as_weak();
+    let should_intercept = move |x: i32, y: i32, w: i32, h: i32| -> bool {
+        weak.upgrade()
+            .map(|ui| wheel_hits_main_list(&ui, x, y, w, h))
+            .unwrap_or(false)
+    };
+    let wake = || {
+        // 窗口过程里只投递一次，真正的状态推进放在事件循环里做。
+        let _ = slint::invoke_from_event_loop(pump_wheel_scroll);
+    };
+    platform::install_wheel_hook(
+        hwnd,
+        platform::WheelHook {
+            should_intercept: Box::new(should_intercept),
+            wake: Box::new(wake),
+        },
+    );
+}
+
+/// 事件循环里消费滚轮增量：并入 target，并按需启动动画。
+fn pump_wheel_scroll() {
+    let _span = crate::perf::span("wheel");
+    let notches = wheel_delta_to_notches(platform::take_wheel_delta());
+    let Some(ui) = WHEEL_UI.with(|cell| cell.borrow().as_ref().and_then(|w| w.upgrade())) else {
+        return;
+    };
+    if !ui.window().is_visible()
+        || ui.get_page() != PAGE_MAIN
+        || ui.get_ctx_visible()
+        || ui.get_detail_visible()
+        || ui.get_confirm_visible()
+        || ui.get_note_visible()
+    {
+        // 页面已切走 / 窗口已隐藏：丢弃这段累积，别在下次显示时把新列表拽走。
+        cancel_wheel_scroll();
+        return;
+    }
+    cache_wheel_scale(&ui);
+    let start = WHEEL_SMOOTH.with(|cell| {
+        let mut smoother = cell.borrow_mut();
+        if notches != 0.0 {
+            smoother.push_wheel_notches(notches);
+        }
+        smoother.has_work()
+    });
+    if start {
+        let idle = WHEEL_LAST_TICK.with(|t| t.get().is_none());
+        if idle {
+            start_wheel_timer();
+            // Advance a small first step without waiting for a timer wakeup.
+            WHEEL_LAST_TICK.with(|t| t.set(Instant::now().checked_sub(Duration::from_millis(5))));
+            wheel_timer_tick();
+        }
+    }
+}
+
+// The renderer is still borrowing the scene when it notifies us. Defer all
+// UI writes. An intervening tick, hide or new gesture invalidates this work.
+fn queue_next_wheel_frame() {
+    let Some(tick) = WHEEL_LAST_TICK.with(Cell::get) else {
+        return;
+    };
+    let _ = slint::invoke_from_event_loop(move || {
+        let advance = move || {
+            if WHEEL_LAST_TICK.with(Cell::get) == Some(tick) {
+                wheel_timer_tick();
+            }
+        };
+        // Guard against an unpaced swapchain and tightly spaced initial frames.
+        let delay = Duration::from_millis(6).saturating_sub(tick.elapsed());
+        if delay.is_zero() {
+            advance();
+        } else {
+            slint::Timer::single_shot(delay, advance);
+        }
+    });
+}
+
+fn start_wheel_timer() {
+    WHEEL_TIMER.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.as_ref().is_some_and(|timer| timer.running()) {
+            return;
+        }
+        // 只在真正启动一帧新动画时重算基准时刻：动画进行中又来了滚轮，
+        // 不能把 dt 归零（否则那一帧几乎不动）。
+        WHEEL_LAST_TICK.with(|cell| cell.set(Some(Instant::now())));
+        let timer = slint::Timer::default();
+        let paced = WHEEL_FRAME_PACED.with(Cell::get);
+        let interval = Duration::from_millis(if paced { 24 } else { WHEEL_SMOOTH_TICK_MS });
+        timer.start(slint::TimerMode::Repeated, interval, move || {
+            // Occluded surfaces can skip rendering. Keep the gesture finite.
+            if WHEEL_LAST_TICK
+                .with(Cell::get)
+                .is_some_and(|tick| !paced || tick.elapsed() >= interval)
+            {
+                wheel_timer_tick();
+            }
+        });
+        *slot = Some(timer);
+    });
+}
+
+fn stop_wheel_timer() {
+    WHEEL_TIMER.with(|cell| {
+        if let Some(timer) = cell.borrow().as_ref() {
+            timer.stop();
+        }
+    });
+    WHEEL_LAST_TICK.with(|cell| cell.set(None));
+}
+
+/// 外部路径（回顶部、键盘、reload、隐藏/显示面板）接管滚动时调用：
+/// 停掉动画并把内部基准对齐到 main-scroll-y 的真实值。
+fn cancel_wheel_scroll() {
+    let _ = platform::take_wheel_delta();
+    stop_wheel_timer();
+    let actual = WHEEL_UI
+        .with(|cell| cell.borrow().as_ref().and_then(|w| w.upgrade()))
+        .map(|ui| normalize_scroll_y(-ui.get_main_scroll_y()))
+        .unwrap_or(0.0);
+    WHEEL_SMOOTH.with(|cell| cell.borrow_mut().cancel(actual));
+}
+
+fn wheel_timer_tick() {
+    let Some(ui) = WHEEL_UI.with(|cell| cell.borrow().as_ref().and_then(|w| w.upgrade())) else {
+        cancel_wheel_scroll();
+        return;
+    };
+    if !ui.window().is_visible()
+        || ui.get_page() != PAGE_MAIN
+        || ui.get_ctx_visible()
+        || ui.get_detail_visible()
+        || ui.get_confirm_visible()
+        || ui.get_note_visible()
+    {
+        cancel_wheel_scroll();
+        return;
+    }
+    // 动画进行中到达的滚轮增量在这里并账（pump 可能只是唤醒了已在运行的定时器）。
+    let _span = crate::perf::span("wheel");
+    let notches = wheel_delta_to_notches(platform::take_wheel_delta());
+    let vh = effective_main_viewport_height(ui.get_main_viewport_height());
+    let max_y = max_main_scroll_y(ui.get_main_content_height(), vh);
+    let actual = normalize_scroll_y(-ui.get_main_scroll_y());
+    let dt = WHEEL_LAST_TICK.with(|cell| {
+        let now = Instant::now();
+        let prev = cell.replace(Some(now));
+        prev.map(|prev| now.saturating_duration_since(prev).as_secs_f32())
+            .unwrap_or(0.0)
+    });
+    let next = WHEEL_SMOOTH.with(|cell| {
+        let mut smoother = cell.borrow_mut();
+        smoother.observe(actual);
+        if notches != 0.0 {
+            smoother.push_wheel_notches(notches);
+        }
+        smoother.step(dt, max_y)
+    });
+    match next {
+        Some(y) => {
+            ui.set_main_scroll_y(-y);
+            if WHEEL_FRAME_PACED.with(Cell::get) {
+                platform::request_wheel_paint();
+            }
+        }
+        None => stop_wheel_timer(),
+    }
+}
 /// 按内容坐标视口 `[y, y + viewport_height]` 与上下 buffer 选出要送进 Slint 的
 /// group 半开区间 [start, end)。调用方必须先把 y clamp 到合法范围。
 fn window_group_range(
@@ -1375,6 +1706,25 @@ fn window_group_range(
         end += 1;
     }
     (start, end)
+}
+
+/// 视口仍在旧窗口安全区内时复用模型。越界时一次补足前后余量，
+/// 避免逐行滚动时顶部移除、底部加入分别重建整组 Slint 组件。
+fn buffered_group_range(
+    groups: &[ItemGroupView],
+    y: f32,
+    vh: f32,
+    previous: (usize, usize),
+    force: bool,
+) -> (usize, usize) {
+    let (start, end) = previous;
+    if !force && start < end && end <= groups.len() {
+        let (first, last) = window_group_range(groups, y, vh, 32.0);
+        if start <= first && end >= last {
+            return previous;
+        }
+    }
+    window_group_range(groups, y, vh, (vh * 0.4).clamp(128.0, 256.0))
 }
 
 /// 清掉全量 side-model 里首屏入场动画字段，返回是否有改动。只应在初始窗口
@@ -1405,9 +1755,46 @@ fn clear_enter_anim(groups: &mut [ItemGroupView]) -> bool {
     cleared
 }
 
+/// 仅当同一份布局上的两个窗口相交时复用中间行。保留 Slint 组件、
+/// 已回填的缩略图和缓存图层。重排、选中标记刷新及尾页改写走全量路径。
+fn slide_window(
+    model: &VecModel<ItemGroupView>,
+    old: std::ops::Range<usize>,
+    start: usize,
+    window: &mut [ItemGroupView],
+) -> bool {
+    let end = start + window.len();
+    let first = start.max(old.start);
+    let last = end.min(old.end);
+    if first >= last || model.row_count() != old.len() {
+        return false;
+    }
+
+    let prefix = &mut window[..first - start];
+    reconcile_window_flags(prefix);
+    hydrate_window_thumbs(prefix);
+    for i in (last..old.end).rev() {
+        model.remove(i - old.start);
+    }
+    for _ in old.start..first {
+        model.remove(0);
+    }
+    for group in prefix.iter().rev() {
+        model.insert(0, group.clone());
+    }
+    if last < end {
+        let suffix = &mut window[last - start..];
+        reconcile_window_flags(suffix);
+        hydrate_window_thumbs(suffix);
+        model.extend_from_slice(suffix);
+    }
+    true
+}
+
 /// 手动窗口化虚拟滚动：全量 groups 只保存在 UI 线程；
 /// 每次滚动只在窗口越过 group 边界时替换 Slint 的模型（通常 10 个左右可见块）。
 fn apply_virtual_window(ui: &AppWindow, force: bool) -> bool {
+    let _span = crate::perf::span("viewport");
     // 下面的回写会让 Slint 同步派发 viewport_scrolled 回调，回调再次进入这里。
     // 重入的这次立即返回，外层在回写后按 clamp 后的 y 完成本次窗口更新。
     if SCROLL_WRITEBACK.with(|flag| flag.get()) {
@@ -1424,23 +1811,33 @@ fn apply_virtual_window(ui: &AppWindow, force: bool) -> bool {
             ui.set_main_scroll_y(-y);
         });
     }
-    const BUFFER: f32 = 64.0;
-    let mut send: Option<Vec<ItemGroupView>> = None;
+
+    let mut send = None;
     VIRTUAL_LIST.with(|cell| {
         let mut vw = cell.borrow_mut();
-        let (start, end) = window_group_range(&vw.groups, y, vh, BUFFER);
+        let (start, end) = buffered_group_range(&vw.groups, y, vh, (vw.start, vw.end), force);
         debug_assert!(start <= end && end <= vw.groups.len());
         if !force && vw.start == start && vw.end == end {
             return;
         }
+        send = Some((vw.start..vw.end, start, vw.groups[start..end].to_vec()));
         vw.start = start;
         vw.end = end;
-        send = Some(vw.groups[start..end].to_vec());
     });
-    if let Some(mut window) = send {
-        reconcile_window_flags(&mut window);
-        hydrate_window_thumbs(&mut window);
-        ui.set_groups(ModelRc::new(VecModel::from(window)));
+    if let Some((old, start, mut window)) = send {
+        let _send = crate::perf::span("model");
+        let reused = !force
+            && ui
+                .get_groups()
+                .as_any()
+                .downcast_ref::<VecModel<ItemGroupView>>()
+                .is_some_and(|model| slide_window(model, old, start, &mut window));
+        if !reused {
+            let _reset = crate::perf::span("model_reset");
+            reconcile_window_flags(&mut window);
+            hydrate_window_thumbs(&mut window);
+            ui.set_groups(ModelRc::new(VecModel::from(window)));
+        }
         trim_thumb_cache_to_visible();
         true
     } else {
@@ -1455,49 +1852,24 @@ fn thumbs_enabled() -> bool {
 }
 
 fn render_items(ui: &AppWindow, st: &Arc<Mutex<State>>) -> f32 {
-    // 第一阶段：把构建视图需要的数据整体取走后立刻释放 State 锁。之后解析 file
-    // 图片路径要持 Repo 锁做 SQLite 读 + AES 解密，绝不能和 State 锁叠在一起 ——
-    // 两者同时持有会让首帧/滚动抢锁，UI 线程被后台查询阻塞。
-    let (lang, enter_anim, items_for_views, multi, total, selected, repo, thumb_failed) = {
+    let _span = crate::perf::span("layout");
+    let (lang, enter_anim, items_for_views, multi, total, selected) = {
         let mut s = st.lock().unwrap();
-        let lang = s.settings.language.clone();
-        let enter_anim = s.enter_anim;
-        s.enter_anim = false;
         (
-            lang,
-            enter_anim,
+            s.settings.language.clone(),
+            std::mem::take(&mut s.enter_anim),
             s.items.clone(),
-            s.multi.clone(),
+            s.multi.iter().copied().collect::<HashSet<_>>(),
             s.total,
             s.selected_id,
-            s.repo.clone(),
-            s.thumb_failed.clone(),
         )
     };
     let group_kinds = compute_group_kinds(&items_for_views);
-    // 单图片文件：先同步解码少量（每轮最多 4 个）缩略图，像素进 THUMB_CACHE。
-    let decoded = preload_file_thumbs(
-        &repo,
-        items_for_views
-            .iter()
-            .filter(|it| {
-                it.kind == "file" && !thumb_cached(it.id) && !thumb_failed.contains(&it.id)
-            })
-            .map(|it| (it.id, it.preview.as_str())),
-    );
-    if !decoded.is_empty() {
-        // 之前解码失败过的同一 id 现在有真实缩略图了，别让旧 failed 状态
-        // 在它之后被淘汰时阻止重新调度。
-        let mut s = st.lock().unwrap();
-        for id in decoded {
-            s.thumb_failed.remove(&id);
-        }
-    }
     // 完整列表的 ItemView 只保存缩略图是否存在（布局用），thumb 一律为空 Image；
     // 可见窗口稍后由 apply_virtual_window → hydrate_window_thumbs 从唯一缓存填充。
     let mut views = Vec::with_capacity(items_for_views.len());
     for (idx, it) in items_for_views.iter().enumerate() {
-        let has_thumb = it.kind == "image" || (it.kind == "file" && thumb_cached(it.id));
+        let has_thumb = thumbnail_slot(it);
         let ms = multi.contains(&it.id);
         views.push(make_view(
             it,
@@ -1506,11 +1878,7 @@ fn render_items(ui: &AppWindow, st: &Arc<Mutex<State>>) -> f32 {
             group_kinds[idx],
             &lang,
             enter_anim,
-            if enter_anim {
-                (idx.min(20) * 18) as i32
-            } else {
-                0
-            },
+            0,
         ));
     }
     // 旧版 displaySelectedCount：多选时显示 multi 数量，否则有 active 选中项时视为 1 条。
@@ -1531,15 +1899,22 @@ fn render_items(ui: &AppWindow, st: &Arc<Mutex<State>>) -> f32 {
     // 当前列表里的条目（落点消失，覆盖没有意义）。
     UI_FLAGS.with(|cell| {
         let mut f = cell.borrow_mut();
-        f.sync_multi(&multi);
+        f.multi = multi;
         f.favorite
             .retain(|id, _| items_for_views.iter().any(|it| it.id == *id));
     });
-    st.lock().unwrap().item_geom = geom;
+    {
+        let mut state = st.lock().unwrap();
+        state.item_geom = geom;
+        state.item_index = items_for_views
+            .iter()
+            .enumerate()
+            .map(|(i, it)| (it.id, i))
+            .collect();
+    }
     // Slint 只读 root.items.length，用只报告行数的模型，避免复制全量 ItemView。
     ui.set_items(item_count_model(views.len()));
     ui.set_total(total.min(i32::MAX as i64) as i32);
-    ui.set_selected_id(selected.min(i32::MAX as i64) as i32);
     ui.set_selected_count(selected_count);
     ui.set_main_content_height(gy);
     // 整个内容坐标只存在 Rust/side-model 中；Slint 只拿可见窗口的 group。
@@ -1549,6 +1924,7 @@ fn render_items(ui: &AppWindow, st: &Arc<Mutex<State>>) -> f32 {
         s.start = 0;
         s.end = 0;
     });
+    sync_selection(ui, st, selected, false);
     let _ = apply_virtual_window(ui, true);
     if enter_anim {
         // 首屏窗口已经由 apply_virtual_window 克隆并送进 Slint（带 enter_anim），
@@ -1569,7 +1945,8 @@ fn render_items(ui: &AppWindow, st: &Arc<Mutex<State>>) -> f32 {
 /// 返回 Some(新内容高度) 表示成功；None 表示当前状态不适合增量（布局签名变化、
 /// 前缀边界/缩略图占位对不上等），调用方必须回退 render_items。
 fn append_items_incremental(ui: &AppWindow, st: &Arc<Mutex<State>>, old_len: usize) -> Option<f32> {
-    let (lang, multi, multi_set, total, selected, repo, plan, suffix_items, file_candidates) = {
+    let _span = crate::perf::span("append");
+    let (lang, multi, multi_set, total, selected, plan, suffix_items) = {
         let s = st.lock().unwrap();
         // 首帧入场动画的 stagger 只按整表渲染建立；分页时若尚未消费就回退全量。
         if s.enter_anim || old_len == 0 || old_len >= s.items.len() {
@@ -1583,59 +1960,20 @@ fn append_items_incremental(ui: &AppWindow, st: &Arc<Mutex<State>>, old_len: usi
         let multi = s.multi.clone();
         let multi_set: HashSet<i64> = multi.iter().copied().collect();
         let suffix_items = s.items[plan.from..].to_vec();
-        // 只为本轮要重建的 suffix 预解码 file 缩略图；前缀不参与，避免它已固化的
-        // image_thumb 占位被本轮 preload 改写而触发下面的前缀一致性校验回退全量。
-        let file_candidates: Vec<(i64, String)> =
-            incremental_thumb_candidates(&suffix_items, thumb_cached, &s.thumb_failed)
-                .into_iter()
-                .map(|(id, preview)| (id, preview.to_string()))
-                .collect();
         (
             lang,
             multi,
             multi_set,
             s.total,
             s.selected_id,
-            s.repo.clone(),
             plan,
             suffix_items,
-            file_candidates,
         )
     };
-
-    // 与 render_items 一样，在构建新视图前先同步解码少量 file 缩略图；候选只来自
-    // 本轮会重建的 suffix（见 incremental_thumb_candidates），不会改动前缀的占位。
-    let decoded = preload_file_thumbs(
-        &repo,
-        file_candidates
-            .iter()
-            .map(|(id, preview)| (*id, preview.as_str())),
-    );
-    if !decoded.is_empty() {
-        let mut s = st.lock().unwrap();
-        for id in decoded {
-            s.thumb_failed.remove(&id);
-        }
-    }
-
-    let validated_cut = VIRTUAL_LIST.with(|cell| -> Option<usize> {
-        let vw = cell.borrow();
-        if vw.groups.iter().map(|g| g.items.row_count()).sum::<usize>() != old_len {
-            return None;
-        }
-        let cut = group_cut_at_item(&vw.groups, plan.from)?;
-        // 增量只允许从既有 group 边界开始重建；前缀的 file 缩略图占位也要仍与
-        // 缓存一致（否则全量重建会改变前缀几何）。不满足就让调用方走全量。
-        if prefix_layout_drift(&vw.groups, cut, thumb_cached) {
-            return None;
-        }
-        Some(cut)
-    })?;
-
     let suffix_kinds = compute_group_kinds(&suffix_items);
     let mut views = Vec::with_capacity(suffix_items.len());
     for (idx, it) in suffix_items.iter().enumerate() {
-        let has_thumb = it.kind == "image" || (it.kind == "file" && thumb_cached(it.id));
+        let has_thumb = thumbnail_slot(it);
         let ms = multi_set.contains(&it.id);
         views.push(make_view(
             it,
@@ -1652,22 +1990,18 @@ fn append_items_incremental(ui: &AppWindow, st: &Arc<Mutex<State>>, old_len: usi
     VIRTUAL_LIST.with(|cell| {
         let mut vw = cell.borrow_mut();
         let window_end = vw.end;
-        applied = append_group_layout(
-            &mut vw.groups,
-            &views,
-            &suffix_kinds,
-            plan.from,
-            plan.continues_text_run,
-        )
-        .map(|(cut, geom, height)| (cut, geom, height, window_needs_resend(window_end, cut)));
+        applied = append_group_layout(&mut vw.groups, &views, &suffix_kinds, plan)
+            .map(|(cut, geom, height)| (cut, geom, height, window_needs_resend(window_end, cut)));
     });
-    let (cut, suffix_geom, content_height, window_touches_suffix) = applied?;
-    debug_assert_eq!(cut, validated_cut);
+    let (_, suffix_geom, content_height, window_touches_suffix) = applied?;
 
     UI_FLAGS.with(|cell| cell.borrow_mut().sync_multi(&multi));
     {
         let mut s = st.lock().unwrap();
         s.item_geom.extend(suffix_geom);
+        for (i, it) in suffix_items.iter().enumerate() {
+            s.item_index.insert(it.id, plan.from + i);
+        }
     }
     let selected_count = if !multi.is_empty() {
         multi.len() as i32
@@ -1678,7 +2012,7 @@ fn append_items_incremental(ui: &AppWindow, st: &Arc<Mutex<State>>, old_len: usi
     };
     ui.set_items(item_count_model(plan.from + suffix_items.len()));
     ui.set_total(total.min(i32::MAX as i64) as i32);
-    ui.set_selected_id(selected.min(i32::MAX as i64) as i32);
+    sync_selection(ui, st, selected, false);
     ui.set_selected_count(selected_count);
     ui.set_main_content_height(content_height);
     // 只有旧窗口真的覆盖到被替换的尾段才强制重发；否则窗口模型仍是有效前缀，
@@ -1705,6 +2039,12 @@ impl ListQueryKey {
 }
 
 impl State {
+    fn snapshot_matches(&self) -> bool {
+        self.snapshot
+            .as_ref()
+            .is_some_and(|(key, _)| key.is_current(self.reload_gen, self.filter, &self.keyword))
+    }
+
     fn list_query_key(&self) -> ListQueryKey {
         ListQueryKey {
             gen: self.reload_gen,
@@ -1727,6 +2067,10 @@ fn reload(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let (key, repo) = {
         let mut s = st.lock().unwrap();
         let key = s.bump_reload_gen();
+        if !WINDOW_VISIBLE.load(Ordering::Relaxed) {
+            s.reload_pending = false;
+            return;
+        }
         if s.reload_in_flight {
             s.reload_pending = true;
             return;
@@ -1747,6 +2091,7 @@ fn spawn_reload_query(
     std::thread::spawn(move || {
         // 后台只持有 repo 和查询参数，不持有 Arc<Mutex<State>>。
         let result = {
+            let _span = crate::perf::span("list");
             let repo = repo.lock().unwrap();
             repo.list(&ListQuery {
                 keyword: key.keyword.clone(),
@@ -1783,6 +2128,12 @@ fn finish_reload(
     key: ListQueryKey,
     result: anyhow::Result<ListResult>,
 ) {
+    if !WINDOW_VISIBLE.load(Ordering::Relaxed) {
+        let mut s = st.lock().unwrap();
+        s.reload_pending = false;
+        s.reload_in_flight = false;
+        return;
+    }
     let mut apply = false;
     let mut next: Option<ListQueryKey> = None;
     {
@@ -1800,7 +2151,11 @@ fn finish_reload(
     if apply {
         match result {
             Ok(res) => apply_reload_result(ui, st, &key, res),
-            Err(e) => eprintln!("list failed: {e}"),
+            Err(e) => {
+                ui.set_loading(false);
+                eprintln!("list failed: {e}");
+                toast(ui, st, "读取失败");
+            }
         }
     }
     if let Some(key) = next {
@@ -1830,6 +2185,7 @@ fn apply_reload_result(
     if !key.is_current(s.reload_gen, s.filter, &s.keyword) {
         return; // 同步重载（启动 / 开发钩子）已推进 generation
     }
+    s.snapshot = Some((key.clone(), Instant::now()));
     let prev_idx = s.items.iter().position(|it| it.id == s.selected_id);
     let had_selection = s.selected_id > 0;
     s.items = res.items;
@@ -1851,6 +2207,8 @@ fn apply_reload_result(
         };
     }
     drop(s);
+    // 列表内容整体换掉：旧的滚轮目标位置不再有意义，先停动画再重建视图。
+    cancel_wheel_scroll();
     let content_h = render_items(ui, st);
     // 图片等首屏 20 条可能不足一屏，ListView 没有滚动条就永远触发不了 near-end；
     // 用本次 render 计算出的精确内容高度判断，未撑满时自动再补页。
@@ -1887,7 +2245,11 @@ fn reload_blocking(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     };
     match result {
         Ok(res) => apply_reload_result(ui, st, &key, res),
-        Err(e) => eprintln!("list failed: {e}"),
+        Err(e) => {
+            ui.set_loading(false);
+            eprintln!("list failed: {e}");
+            toast(ui, st, "读取失败");
+        }
     }
 }
 
@@ -1915,6 +2277,9 @@ fn viewport_needs_fill(
 /// 视口变化（尤其窗口被拉大）后补页。load_more 自带 reload_in_flight /
 /// LIST_LOADING_MORE 闸门，重复调用会直接返回，因此不会形成补页循环。
 fn maybe_fill_viewport(ui: &AppWindow, st: &Arc<Mutex<State>>) {
+    if ui.get_main_content_height() > ui.get_main_viewport_height() {
+        return;
+    }
     let (page, loaded, total, reloading) = {
         let s = st.lock().unwrap();
         (
@@ -1937,11 +2302,14 @@ fn maybe_fill_viewport(ui: &AppWindow, st: &Arc<Mutex<State>>) {
 }
 
 fn load_more(ui: &AppWindow, st: &Arc<Mutex<State>>) {
+    if !WINDOW_VISIBLE.load(Ordering::Relaxed) {
+        return;
+    }
     let (key, offset, total, repo) = {
         let s = st.lock().unwrap();
         // 列表正在重载时不为旧列表补页：分页参数取自当前 State 的筛选条件，而 items
         // 还是上一份结果，继续查会拼出“新筛选的下一页 + 旧列表”的混合视图。
-        if s.reload_in_flight || s.reload_pending {
+        if s.reload_in_flight || s.reload_pending || !s.snapshot_matches() {
             return;
         }
         (s.list_query_key(), s.items.len(), s.total, s.repo.clone())
@@ -1958,6 +2326,7 @@ fn load_more(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let st = st.clone();
     std::thread::spawn(move || {
         let result = {
+            let _span = crate::perf::span("list");
             let repo = repo.lock().unwrap();
             repo.list(&ListQuery {
                 keyword: key.keyword.clone(),
@@ -1975,6 +2344,8 @@ fn load_more(ui: &AppWindow, st: &Arc<Mutex<State>>) {
                 let valid = {
                     let s = st.lock().unwrap();
                     key.is_current(s.reload_gen, s.filter, &s.keyword)
+                        && WINDOW_VISIBLE.load(Ordering::Relaxed)
+                        && s.snapshot_matches()
                         && s.items.len() == offset
                         && s.page == PAGE_MAIN
                 };
@@ -2041,16 +2412,17 @@ fn toast(ui: &AppWindow, st: &Arc<Mutex<State>>, zh: &str) {
 fn show_toast(ui: &AppWindow, text: &str) {
     ui.set_toast(SharedString::from(text.to_string()));
     let w = ui.as_weak();
-    // 简单自动消失：不阻塞 UI 线程。
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(1800));
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(ui) = w.upgrade() {
-                if !ui.get_toast().is_empty() {
+    thread_local! {static CLEAR:slint::Timer=slint::Timer::default();}
+    CLEAR.with(|timer| {
+        timer.start(
+            slint::TimerMode::SingleShot,
+            Duration::from_millis(1800),
+            move || {
+                if let Some(ui) = w.upgrade() {
                     ui.set_toast(SharedString::default());
                 }
-            }
-        });
+            },
+        )
     });
 }
 
@@ -2087,7 +2459,6 @@ fn fill_settings_ui(ui: &AppWindow, s: &Settings, paths: &Paths) {
     ui.set_f_auto_start(s.auto_start);
     ui.set_f_silent_start(s.silent_start);
     ui.set_f_show_tray(s.show_tray_icon);
-    ui.set_f_show_taskbar(s.show_taskbar_icon);
     ui.set_f_language(match s.language.as_str() {
         "zh-TW" => 1,
         "en" => 2,
@@ -2114,10 +2485,101 @@ fn fill_settings_ui(ui: &AppWindow, s: &Settings, paths: &Paths) {
     ui.set_f_clear_search(s.clear_search_on_show);
 }
 
+// A short toggle keeps the scene. After a pause, release the repeated
+// components and their layers, keeping the query, geometry and a small MRU.
+thread_local! {
+    static HIDDEN_CLEANUP: slint::Timer = slint::Timer::default();
+}
+
+fn schedule_hidden_cleanup(ui: &AppWindow) {
+    let weak = ui.as_weak();
+    HIDDEN_CLEANUP.with(|timer| {
+        timer.start(
+            slint::TimerMode::SingleShot,
+            Duration::from_secs(2),
+            move || {
+                let Some(ui) = weak.upgrade() else { return };
+                if WINDOW_VISIBLE.load(Ordering::Relaxed) || ui.window().is_visible() {
+                    return;
+                }
+                let _span = crate::perf::span("hidden_release");
+                crate::gpu::collect("before_release");
+                VIRTUAL_LIST.with(|cell| {
+                    let mut list = cell.borrow_mut();
+                    list.start = 0;
+                    list.end = 0;
+                });
+                ui.set_groups(ModelRc::default());
+                THUMB_CACHE.with(|cell| {
+                    cell.borrow_mut().trim_to(2 * 1024 * 1024, &HashSet::new());
+                });
+                ui.set_detail_content(SharedString::default());
+                ui.set_detail_styled(Default::default());
+                if WHEEL_FRAME_PACED.with(Cell::get) {
+                    // Slint repeaters and cached layers are evaluated lazily. Draw the
+                    // empty scene offscreen once to drop GPU references while hidden.
+                    ui.set_gpu_warmup(true);
+                    let _ = ui.window().take_snapshot();
+                    crate::gpu::collect("hidden");
+                }
+                platform::release_unused_heap_pages();
+            },
+        )
+    });
+}
+
+thread_local! {
+    static EXIT_TIMER: slint::Timer = slint::Timer::default();
+}
+
+fn reopen_if_closing(ui: &AppWindow) -> bool {
+    EXIT_TIMER.with(|timer| {
+        if !timer.running() {
+            return false;
+        }
+        timer.stop();
+        ui.set_reveal(1.0);
+        true
+    })
+}
+
+// A paste must hand focus back synchronously. Only ordinary dismissals
+// leave the panel mapped for the short exit transition.
+fn dismiss_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
+    if dev_mode() {
+        return;
+    }
+    if !ui.get_motion_enabled() || !ui.window().is_visible() {
+        hide_panel(ui, st);
+        return;
+    }
+    cancel_wheel_scroll();
+    ui.set_reveal(0.);
+    let weak = ui.as_weak();
+    let state = st.clone();
+    EXIT_TIMER.with(|timer| {
+        if !timer.running() {
+            timer.start(
+                slint::TimerMode::SingleShot,
+                Duration::from_millis(80),
+                move || {
+                    if let Some(ui) = weak.upgrade() {
+                        hide_panel(&ui, &state);
+                    }
+                },
+            );
+        }
+    });
+}
+
 fn hide_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     if dev_mode() {
         return; // 开发模式：窗口始终保持可见
     }
+    EXIT_TIMER.with(|timer| timer.stop());
+    ui.set_reveal(0.);
+    let _span = crate::perf::span("hide");
+    cancel_wheel_scroll();
     {
         let mut s = st.lock().unwrap();
         if s.settings.window_position == "remember" {
@@ -2125,24 +2587,35 @@ fn hide_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
         }
     }
     WINDOW_VISIBLE.store(false, Ordering::SeqCst);
+    ui.set_detail_visible(false);
+    ui.set_detail_image(Image::default());
+    ui.set_ctx_visible(false);
     let _ = ui.hide();
     let mut s = st.lock().unwrap();
-    if s.page == PAGE_SETTINGS {
-        s.page = PAGE_MAIN;
-    }
+    s.activation_gen = s.activation_gen.wrapping_add(1);
+    s.page = PAGE_MAIN;
     drop(s);
     ui.set_page(PAGE_MAIN);
+    schedule_hidden_cleanup(ui);
 }
 
 fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
+    let _span = crate::perf::span("show");
+    HIDDEN_CLEANUP.with(|timer| timer.stop());
+    EXIT_TIMER.with(|timer| timer.stop());
+    ui.set_motion_enabled(platform::motion_enabled());
+    ui.set_gpu_warmup(false);
+    cancel_wheel_scroll();
     let prev = platform::foreground_hwnd();
     let (reset_filter, clear_search, scroll_top, topmost, window_pos, last_pos) = {
         let mut s = st.lock().unwrap();
         let suppress = std::mem::take(&mut s.skip_next_show_reset);
         if !s.enter_done {
             s.enter_done = true;
-            s.enter_anim = true;
+            s.enter_anim = ui.get_motion_enabled();
         }
+        s.activation_gen = s.activation_gen.wrapping_add(1);
+        s.transfer = s.transfer.wrapping_add(1);
         s.prev_hwnd = prev;
         if s.settings.reset_filter_on_show && !suppress {
             s.filter = 0;
@@ -2173,12 +2646,43 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     }
     let main_kw = { st.lock().unwrap().keyword.clone() };
     ui.set_search_text(SharedString::from(main_kw));
-    // 先显示再定位 / 激活（与旧版一致：失焦隐藏由 focus watch 处理）。
-    let _ = ui.window().show();
     let hwnd = platform::our_window();
+    // 第一次 show 之前就把主窗口挂到隐藏 owner 上，并清掉 tool window /
+    // app window 扩展样式：窗口一出现就已经不进任务栏，不会闪任务栏按钮。
+    // 样式守卫子类会阻止 winit 在 show/hide 时把 WS_EX_APPWINDOW 写回来。
+    let stage = crate::perf::span("show_prepare");
+    platform::configure_custom_window(hwnd);
+    // 隐藏 HWND 已就绪时，在第一帧前应用 DWM 属性，避免首次显示后再隐藏、重显。
+    let mica = st.lock().unwrap().settings.mica_enabled;
+    if hwnd != 0 && mica && !ui.get_mica_active() {
+        platform::apply_window_chrome(hwnd);
+        let _ = apply_mica_visual(ui, true);
+    }
+    // Initializing the input method during silent startup pulls its DLLs
+    // into the resident set. Prime logical focus only on demand, just before
+    // mapping. The post-map focus remains a fallback for other controls.
+    if !ui.window().is_visible() {
+        let _focus = crate::perf::span("prepare_search");
+        ui.invoke_focus_search();
+    }
+    // 先显示再定位 / 激活，失焦由 WM_ACTIVATE 处理。
+    drop(stage);
+    let stage = crate::perf::span("show_map");
+    if let Err(e) = ui.window().show() {
+        crate::logging::error(&format!("show failed: {e}"));
+        return;
+    }
+    // 兜底：若窗口句柄在 show 之前还取不到，显示后立刻补一次（幂等，无副作用）。
+    drop(stage);
+    let stage = crate::perf::span("show_post_map");
+    let hwnd = platform::our_window();
+    platform::configure_custom_window(hwnd);
+    // 主窗口创建后才能装 WM_MOUSEWHEEL 子类（首次显示 / 重复显示都走这里，幂等）。
+    install_smooth_wheel(ui);
+    ui.set_reveal(1.);
     WINDOW_VISIBLE.store(true, Ordering::SeqCst);
-    let show_taskbar = { st.lock().unwrap().settings.show_taskbar_icon };
-    platform::set_taskbar_visible(hwnd, show_taskbar);
+    drop(stage);
+    let stage = crate::perf::span("show_position");
     match window_pos.as_str() {
         "follow" => platform::position_at_cursor(hwnd),
         "remember" => {
@@ -2193,35 +2697,56 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     if scroll_top {
         ui.set_main_scroll_y(0.0);
     }
-    let mica = st.lock().unwrap().settings.mica_enabled;
-    if mica && !ui.get_mica_active() {
-        // 首次启用 Mica 时窗口刚刚已经 show 过一次。先隐藏，在不可见状态完成
-        // captionless 样式切换和 DWM 属性设置，再重新显示，让首次激活的
-        // WM_NCACTIVATE 进来时已有的 lParam=-1 子类处理能正常生效。
-        let _ = ui.window().hide();
-        platform::apply_window_chrome(hwnd);
-        let _ = apply_mica_visual(ui, true);
-        let _ = ui.window().show();
-        ui.window().request_redraw();
-    }
+    drop(stage);
+    let stage = crate::perf::span("show_activate");
     platform::activate_window(hwnd);
+    drop(stage);
+    let stage = crate::perf::span("show_chrome");
     platform::apply_window_chrome(hwnd);
     let _ = apply_mica_visual(ui, mica);
     if topmost {
         platform::set_topmost(hwnd, true);
     }
+    drop(stage);
+    let stage = crate::perf::span("show_focus");
     ui.invoke_focus_search();
     // 开发/截图钩子（detail-code / detail-image / menu / ARPEGGIO_START_FILTER）依赖
     // reload 返回时列表已就绪，只有这些启动路径走同步读取；正常显示走异步 reload。
+    drop(stage);
+    let _query = crate::perf::span("show_query");
     let dev_page = std::env::var("ARPEGGIO_START_PAGE").ok();
     let dev_filter = std::env::var("ARPEGGIO_START_FILTER").ok();
     let dev_needs_items = matches!(
         dev_page.as_deref(),
         Some("detail-code") | Some("detail-image") | Some("menu")
     ) || dev_filter.is_some();
+    let reuse = {
+        let mut s = st.lock().unwrap();
+        // Rebuild occasionally to refresh relative timestamps.
+        let reuse = s.snapshot_matches()
+            && s.snapshot
+                .as_ref()
+                .is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(30));
+        if reuse {
+            s.multi.clear();
+            if scroll_top {
+                s.selected_id = s.items.first().map_or(-1, |it| it.id);
+            }
+        }
+        reuse
+    };
     if dev_needs_items {
         reload_blocking(ui, st);
+    } else if reuse {
+        drop(crate::perf::span("snapshot_hit"));
+        refresh_window_flags(ui, st);
+        if ui.get_groups().row_count() == 0 {
+            apply_virtual_window(ui, true);
+        }
+        schedule_visible_thumbs(st);
+        maybe_fill_viewport(ui, st);
     } else {
+        ui.set_loading(true);
         reload(ui, st);
     }
     // 仅开发/截图用：ARPEGGIO_START_PAGE=emoji|settings 可直接打开对应页面
@@ -2321,7 +2846,9 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
 
 fn toggle_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     if ui.window().is_visible() {
-        hide_panel(ui, st);
+        if !reopen_if_closing(ui) {
+            dismiss_panel(ui, st);
+        }
     } else {
         show_panel(ui, st);
     }
@@ -2410,7 +2937,7 @@ fn do_delete_ids(ui: &AppWindow, st: &Arc<Mutex<State>>, ids: &[i64]) {
     {
         let mut s = st.lock().unwrap();
         for id in ids {
-            s.thumb_pending.remove(id);
+            s.item_index.remove(id);
             s.thumb_failed.remove(id);
             s.items.retain(|i| i.id != *id);
         }
@@ -2481,149 +3008,198 @@ fn current_item(st: &Arc<Mutex<State>>, id: i64) -> Option<ClipItem> {
 }
 
 fn paste_item(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
-    let (kind, content, prev, hide) = {
-        let s = st.lock().unwrap();
-        let repo = s.repo.lock().unwrap();
-        let got = repo.get_content(id);
-        match got {
-            Ok((kind, content)) => (kind, content, s.prev_hwnd, s.settings.hide_on_paste),
-            Err(e) => {
-                eprintln!("paste get_content: {e}");
-                return;
-            }
-        }
-    };
-    // 写剪贴板并抑制自捕获
-    let ok = clipboard::write_item(&kind, &content);
-    if !ok {
-        toast(ui, st, "写入剪贴板失败");
-        return;
-    }
-    let _ = hide;
-    // 旧版语义：粘贴后隐藏面板、把焦点还给原窗口、再发 Ctrl+V。
-    hide_panel(ui, st);
-    if prev != 0 {
-        platform::activate_window(prev);
-    }
-    std::thread::sleep(Duration::from_millis(120));
-    platform::simulate_ctrl_v();
-    // 隐藏后把页面回到主视图
-    let mut s = st.lock().unwrap();
-    s.page = PAGE_MAIN;
+    transfer(ui, st, Some(id), String::new(), true);
+}
+fn copy_item(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
+    transfer(ui, st, Some(id), String::new(), false);
 }
 
-fn copy_item(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
-    let result = {
-        let s = st.lock().unwrap();
-        let repo = s.repo.lock().unwrap();
-        repo.get_content(id)
-    };
-    match result {
-        Ok((kind, content)) => {
-            if clipboard::write_item(&kind, &content) {
-                toast(ui, st, "已复制");
-            } else {
-                toast(ui, st, "复制失败");
-            }
+fn transfer(ui: &AppWindow, st: &Arc<Mutex<State>>, id: Option<i64>, text: String, paste: bool) {
+    let (repo, token, prev) = {
+        let mut s = st.lock().unwrap();
+        if id.is_some() && (!s.snapshot_matches() || s.page != PAGE_MAIN) {
+            return;
         }
-        Err(e) => eprintln!("copy: {e}"),
+        s.transfer = s.transfer.wrapping_add(1);
+        (s.repo.clone(), s.transfer, s.prev_hwnd)
+    };
+    let weak = ui.as_weak();
+    let st = st.clone();
+    let panel = platform::our_window();
+    let revision = clipboard::sequence();
+    std::thread::spawn(move || {
+        let _span = crate::perf::span("clipboard_write");
+        let data = match id {
+            Some(id) => repo.lock().unwrap().get_content(id).ok(),
+            None => Some(("text".to_owned(), text.into_bytes())),
+        };
+        if !WINDOW_VISIBLE.load(Ordering::Acquire) || st.lock().unwrap().transfer != token {
+            return;
+        }
+        let result = data.and_then(|(kind, bytes)| {
+            clipboard::write_item(&kind, &bytes, || {
+                WINDOW_VISIBLE.load(Ordering::Acquire)
+                    && st.lock().unwrap().transfer == token
+                    && (!paste
+                        || (platform::foreground_hwnd() == panel
+                            && clipboard::sequence() == revision))
+            })
+        });
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if st.lock().unwrap().transfer != token || !ui.window().is_visible() {
+                return;
+            }
+            let Some(seq) = result else {
+                toast(&ui, &st, "写入剪贴板失败");
+                return;
+            };
+            if !paste {
+                toast(&ui, &st, "已复制");
+                return;
+            }
+            if seq == 0
+                || prev == 0
+                || prev == panel
+                || platform::foreground_hwnd() != panel
+                || clipboard::sequence() != seq
+            {
+                toast(&ui, &st, "已复制");
+                return;
+            }
+            hide_panel(&ui, &st);
+            platform::activate_window(prev);
+            finish_paste(st, token, prev, panel, seq, Instant::now());
+        });
+    });
+}
+
+#[derive(PartialEq, Debug)]
+enum PasteAction {
+    Send,
+    Wait,
+    Cancel,
+}
+fn paste_action(
+    target: isize,
+    panel: isize,
+    foreground: isize,
+    same_clipboard: bool,
+    elapsed: Duration,
+) -> PasteAction {
+    if !same_clipboard || target == 0 || target == panel || elapsed >= Duration::from_millis(150) {
+        return PasteAction::Cancel;
+    }
+    if foreground == target {
+        PasteAction::Send
+    } else if foreground == 0 || foreground == panel {
+        PasteAction::Wait
+    } else {
+        PasteAction::Cancel
+    }
+}
+
+fn finish_paste(
+    st: Arc<Mutex<State>>,
+    token: u64,
+    target: isize,
+    panel: isize,
+    seq: u32,
+    start: Instant,
+) {
+    if st.lock().unwrap().transfer != token {
+        return;
+    }
+    match paste_action(
+        target,
+        panel,
+        platform::foreground_hwnd(),
+        seq == clipboard::sequence(),
+        start.elapsed(),
+    ) {
+        PasteAction::Send => {
+            drop(crate::perf::span("paste_send"));
+            platform::simulate_ctrl_v();
+        }
+        PasteAction::Wait => slint::Timer::single_shot(Duration::from_millis(8), move || {
+            finish_paste(st, token, target, panel, seq, start)
+        }),
+        PasteAction::Cancel => drop(crate::perf::span("paste_cancel")),
     }
 }
 
 fn details_for(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
-    let (kind, content, meta, lang, item_lang, dark) = {
-        let s = st.lock().unwrap();
-        let it = s.items.iter().find(|i| i.id == id).cloned();
-        let Some(it) = it else {
+    let (repo, it, lang, dark, request) = {
+        let mut s = st.lock().unwrap();
+        let Some(it) = s.items.iter().find(|it| it.id == id).cloned() else {
             return;
         };
-        let repo = s.repo.lock().unwrap();
-        let c = repo.get_content(id).map(|x| x.1).unwrap_or_default();
+        s.detail_request = s.detail_request.wrapping_add(1);
         (
-            it.kind.clone(),
-            c,
-            meta_parts_lang(&it, &s.settings.language).join(" · "),
+            s.repo.clone(),
+            it,
             s.settings.language.clone(),
-            it.language.clone(),
             s.settings.is_dark(),
+            s.detail_request,
         )
     };
     ui.set_detail_id(id as i32);
-    ui.set_detail_is_link(kind == "link");
-    if kind == "image" {
-        ui.set_detail_is_code(false);
-        ui.set_detail_content(SharedString::from(crate::i18n::image_detail(
-            &lang,
-            content.len(),
-        )));
-        // 先用已有的列表缩略图立刻顶上，再在后台解码 900px 详情预览；小图不放大。
-        let initial = THUMB_CACHE.with(|cache| cache.borrow_mut().get(id).cloned());
-        if let Some(img) = initial {
-            ui.set_detail_image(img);
-            ui.set_detail_is_image(true);
+    ui.set_detail_meta(meta_parts_lang(&it, &lang).join(" · ").into());
+    ui.set_detail_is_link(it.kind == "link");
+    ui.set_detail_is_code(false);
+    ui.set_detail_content(it.preview.clone().into());
+    let initial = THUMB_CACHE.with(|cache| cache.borrow_mut().get(id).cloned());
+    ui.set_detail_is_image(initial.is_some());
+    ui.set_detail_image(initial.unwrap_or_default());
+    ui.set_detail_visible(true);
+    let weak = ui.as_weak();
+    let st = st.clone();
+    std::thread::spawn(move || {
+        let _span = crate::perf::span("detail");
+        let bytes = repo
+            .lock()
+            .unwrap()
+            .get_content(id)
+            .map(|(_, b)| b)
+            .unwrap_or_default();
+        let mut text = if it.kind == "image" {
+            crate::i18n::image_detail(&lang, bytes.len())
         } else {
-            ui.set_detail_is_image(false);
-        }
-        let weak = ui.as_weak();
-        let expected = id as i32;
-        std::thread::spawn(move || {
-            platform::lower_current_thread_priority();
-            if let Some((w, h, raw)) = decode_image_rgba(&content, 900) {
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = weak.upgrade() {
-                        if ui.get_detail_visible() && ui.get_detail_id() == expected {
-                            ui.set_detail_image(image_from_rgba(w, h, &raw));
-                            ui.set_detail_is_image(true);
-                        }
-                    }
-                });
-            }
-        });
-    } else {
-        let text = String::from_utf8_lossy(&content).to_string();
-        // 旧版：单图片文件在详情里也显示图片预览。
-        let file_image = if kind == "file" {
-            let names: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-            if names.len() == 1 && is_image_file_name(names[0].trim()) {
-                std::fs::read(names[0].trim())
-                    .ok()
-                    .and_then(|b| image_from_png(&b, 900))
-            } else {
-                None
-            }
+            String::from_utf8_lossy(&bytes).into_owned()
+        };
+        let pixels = if it.kind == "image" {
+            decode_image_rgba(&bytes, 900)
+        } else if it.kind == "file" && preview_is_image_file(&text) {
+            std::fs::read(text.trim()).ok().and_then(|b| {
+                let img = decode_image_rgba(&b, 900)?;
+                text = crate::i18n::image_detail(&lang, b.len());
+                Some(img)
+            })
         } else {
             None
         };
-        if let Some(img) = file_image {
-            let bytes = text
-                .lines()
-                .next()
-                .and_then(|p| std::fs::metadata(p.trim()).ok())
-                .map(|m| m.len() as usize)
-                .unwrap_or(0);
-            ui.set_detail_is_code(false);
-            ui.set_detail_content(SharedString::from(crate::i18n::image_detail(&lang, bytes)));
-            ui.set_detail_image(img);
-            ui.set_detail_is_image(true);
-        } else {
-            ui.set_detail_is_image(false);
-            ui.set_detail_content(SharedString::from(text.clone()));
-            if kind == "code" {
-                let markup = highlight::to_markup(&text, &item_lang, dark);
-                if let Ok(styled) = slint::StyledText::from_markdown(&markup) {
-                    ui.set_detail_styled(styled);
-                    ui.set_detail_is_code(true);
-                } else {
-                    ui.set_detail_is_code(false);
-                }
-            } else {
-                ui.set_detail_is_code(false);
+        let markup = (it.kind == "code").then(|| highlight::to_markup(&text, &it.language, dark));
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if !ui.get_detail_visible()
+                || ui.get_detail_id() != id as i32
+                || st.lock().unwrap().detail_request != request
+            {
+                return;
             }
-        }
-    }
-    ui.set_detail_meta(meta.into());
-    ui.set_detail_visible(true);
+            ui.set_detail_content(text.into());
+            if let Some((w, h, raw)) = pixels {
+                ui.set_detail_image(image_from_rgba(w, h, &raw));
+                ui.set_detail_is_image(true);
+            }
+            if let Some(styled) = markup.and_then(|m| slint::StyledText::from_markdown(&m).ok()) {
+                ui.set_detail_styled(styled);
+                ui.set_detail_is_code(true);
+            }
+        });
+    });
 }
+
 fn register_hotkeys(ui_weak: Weak<AppWindow>, st: &Arc<Mutex<State>>) -> Option<HotkeyService> {
     if dev_mode() {
         return None; // 开发模式：不 hook 全局热键
@@ -2682,8 +3258,10 @@ fn register_hotkeys(ui_weak: Weak<AppWindow>, st: &Arc<Mutex<State>>) -> Option<
                     ui.set_search_text(SharedString::from(kw));
                     ui.set_page(PAGE_MAIN);
                     ui.set_filter(filter as i32);
-                    reload(&ui, &st_cb);
-                    if !ui.window().is_visible() {
+                    if ui.window().is_visible() {
+                        reopen_if_closing(&ui);
+                        reload(&ui, &st_cb);
+                    } else {
                         st_cb.lock().unwrap().skip_next_show_reset = true;
                         show_panel(&ui, &st_cb);
                     }
@@ -2695,12 +3273,21 @@ fn register_hotkeys(ui_weak: Weak<AppWindow>, st: &Arc<Mutex<State>>) -> Option<
     Some(service)
 }
 
+fn emoji_data() -> &'static EmojiData {
+    static DATA: std::sync::OnceLock<EmojiData> = std::sync::OnceLock::new();
+    DATA.get_or_init(|| {
+        serde_json::from_str(include_str!("../ui/emoji-data.json")).unwrap_or_else(|_| EmojiData {
+            cats: vec!["全部".into()],
+            entries: Vec::new(),
+        })
+    })
+}
+
 fn fill_emoji(ui: &AppWindow, st: &Arc<Mutex<State>>) {
-    let (entries, cats, cat, keyword, lang, extended, skin) = {
+    let EmojiData { entries, cats } = emoji_data();
+    let (cat, keyword, lang, extended, skin) = {
         let s = st.lock().unwrap();
         (
-            s.emoji.clone(),
-            s.emoji_cats.clone(),
             s.emoji_cat,
             s.emoji_keyword.to_lowercase(),
             s.settings.language.clone(),
@@ -2996,6 +3583,8 @@ fn ensure_selected_visible(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
     if vh <= 0.0 {
         return;
     }
+    // 键盘/程序化滚动立即接管：别让滚轮动画在下一帧把它拽回去。
+    cancel_wheel_scroll();
     let top = -ui.get_main_scroll_y();
     let bottom = top + vh;
     let new_top = if y < top {
@@ -3058,12 +3647,12 @@ fn handle_key(ui: &AppWindow, st: &Arc<Mutex<State>>, key: &str) {
                 refresh_window_flags(ui, st);
                 return;
             }
-            hide_panel(ui, st);
+            dismiss_panel(ui, st);
         }
         "tab" | "right" | "left" | "shift-tab" => {
             let page = { st.lock().unwrap().page };
             if page == PAGE_EMOJI && (key == "tab" || key == "shift-tab") {
-                let len = { st.lock().unwrap().emoji_cats.len() };
+                let len = emoji_data().cats.len();
                 if len > 0 {
                     let next = {
                         let mut s = st.lock().unwrap();
@@ -3120,7 +3709,7 @@ fn handle_key(ui: &AppWindow, st: &Arc<Mutex<State>>, key: &str) {
                 s.multi.len() as i32
             };
             drop(s);
-            ui.set_selected_id(id as i32);
+            sync_selection(ui, st, id, true);
             ui.set_selected_count(selected_count);
             ensure_selected_visible(ui, st, id);
         }
@@ -3305,7 +3894,6 @@ fn save_settings_from_ui(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let f_auto = ui.get_f_auto_start();
     let f_silent = ui.get_f_silent_start();
     let f_tray = ui.get_f_show_tray();
-    let f_taskbar = ui.get_f_show_taskbar();
     let f_lang = ui.get_f_language();
     let f_tray_style = ui.get_f_tray_style();
     let f_mica = ui.get_f_mica();
@@ -3327,7 +3915,6 @@ fn save_settings_from_ui(ui: &AppWindow, st: &Arc<Mutex<State>>) {
         s.settings.auto_start = f_auto;
         s.settings.silent_start = f_silent;
         s.settings.show_tray_icon = f_tray;
-        s.settings.show_taskbar_icon = f_taskbar;
         s.settings.language = match f_lang {
             1 => "zh-TW".into(),
             2 => "en".into(),
@@ -3376,7 +3963,6 @@ fn save_settings_from_ui(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     }
     sync_tray_visible(f_tray);
     set_tray_gray(f_tray_style == 1);
-    platform::set_taskbar_visible(platform::our_window(), f_taskbar);
     if old.2 != f_auto {
         apply_auto_start(f_auto);
     }
@@ -3405,6 +3991,7 @@ pub fn run() -> anyhow::Result<()> {
         return Ok(());
     }
     crate::logging::init(&paths.root);
+    crate::perf::init(&paths.root);
     crate::logging::info("single_instance_acquired");
     if dev_mode() {
         crate::logging::info("dev_mode=on (no hotkey hook, window always visible, topmost)");
@@ -3416,29 +4003,27 @@ pub fn run() -> anyhow::Result<()> {
     let repo = Arc::new(Mutex::new(repo));
     crate::logging::info("repo_opened");
 
-    let emoji_data: EmojiData = serde_json::from_str(include_str!("../ui/emoji-data.json"))
-        .unwrap_or(EmojiData {
-            cats: vec!["全部".into()],
-            entries: vec![],
-        });
-
+    // NVIDIA OpenGL 首次可见交换可能阻塞消息线程数百毫秒。
+    // DX12 的合成交换链支持透明窗口，保留显式 SLINT_BACKEND 选择。
+    let mut warm_gpu = false;
     if std::env::var_os("SLINT_BACKEND").is_none() {
-        // 优先使用 OpenGL（FemtoVG）渲染器：手动窗口化后每帧仍要画整个窗口，
-        // 软件光栅在 60fps 滚动时 CPU 占用高且掉帧；GPU 渲染能显著提高滚动帧率。
-        match slint::BackendSelector::new()
-            .renderer_name("femtovg".into())
-            .select()
-        {
-            Ok(()) => crate::logging::info("renderer=femtovg"),
+        match crate::gpu::select() {
+            Ok(()) => {
+                crate::logging::info("renderer=femtovg-wgpu(d3d12)");
+                warm_gpu = true;
+            }
             Err(e) => {
-                crate::logging::info(&format!("femtovg renderer unavailable: {e}"));
-                match slint::BackendSelector::new()
-                    .renderer_name("software".into())
-                    .select()
-                {
-                    Ok(()) => crate::logging::info("renderer=software(fallback)"),
-                    Err(e2) => {
-                        crate::logging::info(&format!("software renderer unavailable: {e2}"))
+                crate::logging::info(&format!("FemtoVG DX12 unavailable: {e}"));
+                for renderer in ["femtovg", "software"] {
+                    match slint::BackendSelector::new()
+                        .renderer_name(renderer.into())
+                        .select()
+                    {
+                        Ok(()) => {
+                            crate::logging::info(&format!("renderer={renderer}(fallback)"));
+                            break;
+                        }
+                        Err(err) => crate::logging::info(&format!("{renderer} unavailable: {err}")),
                     }
                 }
             }
@@ -3456,6 +4041,11 @@ pub fn run() -> anyhow::Result<()> {
         }
     };
     crate::logging::info("ui_ready");
+    let notified = crate::perf::install_frame_notifier(
+        ui.window(),
+        warm_gpu.then_some(queue_next_wheel_frame),
+    );
+    WHEEL_FRAME_PACED.with(|flag| flag.set(warm_gpu && notified));
     ui.set_app_version(SharedString::from(format!(
         "v{} (Rust + Slint)",
         env!("CARGO_PKG_VERSION")
@@ -3463,6 +4053,7 @@ pub fn run() -> anyhow::Result<()> {
     if std::env::var("ARPEGGIO_SKIP_LANG").is_err() {
         let _ = slint::select_bundled_translation(lang_code(&settings.language));
     }
+    let (thumb_tx, rx) = std::sync::mpsc::sync_channel(THUMB_WORKERS);
     let st = Arc::new(Mutex::new(State {
         paths: paths.clone(),
         settings: settings.clone(),
@@ -3479,9 +4070,8 @@ pub fn run() -> anyhow::Result<()> {
         hotkeys: None,
         thumb_pending: HashSet::new(),
         thumb_failed: HashSet::new(),
-        thumb_tx: None,
-        emoji: emoji_data.entries,
-        emoji_cats: emoji_data.cats,
+        thumb_tx,
+        item_index: HashMap::new(),
         emoji_cat: 0,
         emoji_skin: 0,
         list_page: 1,
@@ -3497,7 +4087,10 @@ pub fn run() -> anyhow::Result<()> {
         last_window_pos: None,
         last_space_at: None,
         space_token: 0,
-        click_token: 0,
+        snapshot: None,
+        activation_gen: 0,
+        transfer: 0,
+        detail_request: 0,
         skip_next_show_reset: false,
         item_geom: HashMap::new(),
         enter_anim: false,
@@ -3505,39 +4098,54 @@ pub fn run() -> anyhow::Result<()> {
     }));
 
     {
-        let (tx, rx) = std::sync::mpsc::channel::<ThumbJob>();
-        st.lock().unwrap().thumb_tx = Some(tx);
-        spawn_thumb_worker(rx, ui.as_weak(), st.clone(), repo.clone());
+        let rx = Arc::new(Mutex::new(rx));
+        for _ in 0..THUMB_WORKERS {
+            spawn_thumb_worker(ui.as_weak(), st.clone(), repo.clone(), rx.clone());
+        }
     }
 
     fill_settings_ui(&ui, &settings, &paths);
     {
-        // DWM 的 active Mica 已由 lParam=-1 的原生路径给出；失焦时兜底用真实前台状态
-        // 把 Slint 的透明层切回不透明，确保 inactive 回退出现。
         let weak = ui.as_weak();
-        std::thread::spawn(move || {
-            let mut last = true;
-            loop {
-                std::thread::sleep(Duration::from_millis(120));
-                let hwnd = platform::our_window();
-                let active = hwnd != 0 && platform::foreground_hwnd() == hwnd;
-                if active != last {
-                    last = active;
-                    let weak2 = weak.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = weak2.upgrade() {
-                            ui.set_window_active(active);
-                            ui.global::<Palette>().set_window_active(active);
-                        }
-                    });
-                }
+        let state = st.clone();
+        platform::on_activation(move |active| {
+            let Some(ui) = weak.upgrade() else { return };
+            ui.set_window_active(active);
+            ui.global::<Palette>().set_window_active(active);
+            let gen = {
+                let mut s = state.lock().unwrap();
+                s.activation_gen = s.activation_gen.wrapping_add(1);
+                s.activation_gen
+            };
+            if active
+                || !ui.window().is_visible()
+                || dev_mode()
+                || DIALOG_OPEN.load(Ordering::Relaxed)
+                || std::env::var("ARPEGGIO_NO_AUTOHIDE").is_ok_and(|v| !v.is_empty() && v != "0")
+            {
+                return;
             }
+            let weak = ui.as_weak();
+            let st = state.clone();
+            slint::Timer::single_shot(Duration::from_millis(140), move || {
+                let Some(ui) = weak.upgrade() else { return };
+                let hide = {
+                    let s = st.lock().unwrap();
+                    s.activation_gen == gen && !s.topmost
+                };
+                if hide
+                    && ui.window().is_visible()
+                    && !DIALOG_OPEN.load(Ordering::Relaxed)
+                    && platform::foreground_hwnd() != platform::our_window()
+                {
+                    dismiss_panel(&ui, &st);
+                }
+            });
         });
     }
     ui.set_page(PAGE_MAIN);
     ui.set_filter(0);
     ui.set_loading(false);
-    fill_emoji(&ui, &st);
 
     // ---------- callbacks ----------
     {
@@ -3641,10 +4249,7 @@ pub fn run() -> anyhow::Result<()> {
         let st = st.clone();
         ui.on_emoji_cat_clicked(move |idx| {
             if let Some(ui) = weak.upgrade() {
-                let n = {
-                    let s = st.lock().unwrap();
-                    s.emoji_cats.len()
-                };
+                let n = emoji_data().cats.len();
                 if idx >= 0 && (idx as usize) < n {
                     st.lock().unwrap().emoji_cat = idx as usize;
                     fill_emoji(&ui, &st);
@@ -3657,21 +4262,7 @@ pub fn run() -> anyhow::Result<()> {
         let st = st.clone();
         ui.on_emoji_picked(move |ch, paste| {
             if let Some(ui) = weak.upgrade() {
-                if !clipboard::write_text(ch.as_str()) {
-                    toast(&ui, &st, "复制失败");
-                    return;
-                }
-                if !paste {
-                    toast(&ui, &st, "已复制");
-                    return;
-                }
-                let prev = { st.lock().unwrap().prev_hwnd };
-                hide_panel(&ui, &st);
-                if prev != 0 {
-                    platform::activate_window(prev);
-                }
-                std::thread::sleep(Duration::from_millis(120));
-                platform::simulate_ctrl_v();
+                transfer(&ui, &st, None, ch.to_string(), paste);
             }
         });
     }
@@ -3735,6 +4326,8 @@ pub fn run() -> anyhow::Result<()> {
         let st = st.clone();
         ui.on_viewport_scrolled(move || {
             if let Some(ui) = weak.upgrade() {
+                // 布局变化（含窗口缩放）时刷新缩放因子缓存，滚轮子类回调要用它换算坐标。
+                cache_wheel_scale(&ui);
                 if apply_virtual_window(&ui, false) {
                     schedule_visible_thumbs(&st);
                 }
@@ -3881,7 +4474,7 @@ pub fn run() -> anyhow::Result<()> {
                         {
                             let mut s = st.lock().unwrap();
                             s.selected_id = -1;
-                            s.thumb_pending.clear();
+                            s.item_index.clear();
                             s.thumb_failed.clear();
                             s.multi.clear();
                         }
@@ -3992,33 +4585,15 @@ pub fn run() -> anyhow::Result<()> {
         let st = st.clone();
         ui.on_item_clicked(move |id| {
             if let Some(ui) = weak.upgrade() {
-                let (single, token) = {
+                let single = {
                     let mut s = st.lock().unwrap();
                     s.selected_id = id as i64;
                     s.multi.clear();
-                    s.click_token = s.click_token.wrapping_add(1);
-                    (s.settings.paste_trigger == "single", s.click_token)
+                    s.settings.paste_trigger == "single"
                 };
-                // 点击只改选择：窗口局部刷新，不重建整个列表。
                 refresh_window_flags(&ui, &st);
                 if single {
-                    // 旧版：单击延迟 250ms，让双击可以抢占取消，避免单机模式下双击粘贴两次。
-                    let weak2 = ui.as_weak();
-                    let stc = st.clone();
-                    std::thread::spawn(move || {
-                        std::thread::sleep(Duration::from_millis(250));
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(ui) = weak2.upgrade() {
-                                let ok = {
-                                    let s = stc.lock().unwrap();
-                                    s.click_token == token && s.selected_id == id as i64
-                                };
-                                if ok {
-                                    paste_item(&ui, &stc, id as i64);
-                                }
-                            }
-                        });
-                    });
+                    paste_item(&ui, &st, id as i64);
                 }
             }
         });
@@ -4032,7 +4607,9 @@ pub fn run() -> anyhow::Result<()> {
                     let mut s = st.lock().unwrap();
                     s.selected_id = id as i64;
                     s.multi.clear();
-                    s.click_token = s.click_token.wrapping_add(1);
+                    if s.settings.paste_trigger == "single" {
+                        return;
+                    }
                 }
                 // 双击只改选择：窗口局部刷新，不重建整个列表。
                 refresh_window_flags(&ui, &st);
@@ -4322,6 +4899,7 @@ pub fn run() -> anyhow::Result<()> {
         tray.on_show_requested(move || {
             if let Some(ui) = weak.upgrade() {
                 if ui.window().is_visible() {
+                    reopen_if_closing(&ui);
                     platform::activate_window(platform::our_window());
                     ui.invoke_focus_search();
                 } else {
@@ -4335,6 +4913,7 @@ pub fn run() -> anyhow::Result<()> {
         let st2 = st.clone();
         tray.on_settings_requested(move || {
             if let Some(ui) = weak.upgrade() {
+                reopen_if_closing(&ui);
                 if !ui.window().is_visible() {
                     show_panel(&ui, &st2);
                 }
@@ -4346,8 +4925,19 @@ pub fn run() -> anyhow::Result<()> {
             }
         });
     }
+    let weak = ui.as_weak();
     tray.on_quit_requested(move || {
-        let _ = slint::quit_event_loop();
+        if let Some(ui) = weak
+            .upgrade()
+            .filter(|u| u.window().is_visible() && u.get_motion_enabled())
+        {
+            ui.set_reveal(0.);
+            slint::Timer::single_shot(Duration::from_millis(80), || {
+                let _ = slint::quit_event_loop();
+            });
+        } else {
+            let _ = slint::quit_event_loop();
+        }
     });
     tray.set_gray(settings.tray_icon_style == "gray");
     TRAY_HANDLE.with(|cell| {
@@ -4390,11 +4980,19 @@ pub fn run() -> anyhow::Result<()> {
                     )
                 };
                 if saved.is_ok() {
+                    let visible = {
+                        let mut s = st_w.lock().unwrap();
+                        s.snapshot = None;
+                        WINDOW_VISIBLE.load(Ordering::SeqCst) && s.page == PAGE_MAIN
+                    };
+                    if !visible {
+                        return;
+                    }
                     let w = weak.clone();
                     let st_ui = st_w.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(ui) = w.upgrade() {
-                            if ui.get_page() == PAGE_MAIN {
+                            if ui.window().is_visible() && ui.get_page() == PAGE_MAIN {
                                 reload(&ui, &st_ui);
                             }
                         }
@@ -4404,56 +5002,6 @@ pub fn run() -> anyhow::Result<()> {
         });
     }
 
-    // ---------- focus watch (auto-hide on blur; only polls while visible) ----------
-    {
-        let weak = ui.as_weak();
-        let st_f = st.clone();
-        std::thread::spawn(move || {
-            let mut away = 0u8;
-            let mut ever_seen = false;
-            loop {
-                std::thread::sleep(Duration::from_millis(100));
-                if !WINDOW_VISIBLE.load(Ordering::SeqCst) {
-                    away = 0;
-                    continue;
-                }
-                let topmost = st_f.lock().unwrap().topmost;
-                let no_autohide = std::env::var("ARPEGGIO_NO_AUTOHIDE")
-                    .map(|v| !v.is_empty())
-                    .unwrap_or(false);
-                if topmost || no_autohide || DIALOG_OPEN.load(Ordering::SeqCst) || dev_mode() {
-                    away = 0;
-                    continue;
-                }
-                let hwnd = platform::our_window();
-                if hwnd == 0 {
-                    continue;
-                }
-                if platform::foreground_hwnd() == hwnd {
-                    away = 0;
-                    ever_seen = true;
-                    continue;
-                }
-                if !ever_seen {
-                    continue;
-                }
-                away += 1;
-                if away >= 2 {
-                    away = 0;
-                    let w = weak.clone();
-                    let st2 = st_f.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(ui) = w.upgrade() {
-                            hide_panel(&ui, &st2);
-                        }
-                    });
-                }
-            }
-        });
-    }
-
-    // ---------- initial load / show ----------
-    reload(&ui, &st);
     if !settings.silent_start || dev_mode() {
         let w = ui.as_weak();
         let st2 = st.clone();
@@ -4464,11 +5012,35 @@ pub fn run() -> anyhow::Result<()> {
         });
     } else {
         ui.set_search_text(SharedString::default());
+        if warm_gpu {
+            ui.set_gpu_warmup(true);
+            // 等 winit 创建隐藏窗口后，只绘制一次空面板以建立 GPU 管线。
+            // 不加载历史、不映射窗口，也不保留像素。已唤起过就跳过。
+            let weak = ui.as_weak();
+            let state = st.clone();
+            slint::Timer::single_shot(Duration::from_millis(40), move || {
+                let Some(ui) = weak.upgrade() else { return };
+                if state.lock().unwrap().enter_done || ui.window().is_visible() {
+                    return;
+                }
+                // Wait until winit has created and titled its main window.
+                // Never install the style guard on a startup helper HWND.
+                platform::warm_modifiers();
+                let _span = crate::perf::span("gpu_warmup");
+                if let Err(e) = ui.window().take_snapshot() {
+                    crate::logging::info(&format!("GPU warmup skipped: {e}"));
+                }
+                crate::gpu::collect("warm");
+                let _heap = crate::perf::span("heap_release");
+                platform::release_unused_heap_pages();
+            });
+        }
     }
 
     // 使用 run_event_loop_until_quit：隐藏窗口后（托盘常驻语义）事件循环仍然存活。
     slint::run_event_loop_until_quit().map_err(|e| anyhow::anyhow!("slint run: {e}"))?;
     crate::logging::info("event_loop_exit");
+    platform::destroy_owner_window();
     Ok(())
 }
 
@@ -4477,13 +5049,13 @@ mod tests {
     use super::{
         append_group_layout, clamp_main_scroll_y, clear_enter_anim, compute_group_kinds,
         decode_image_rgba, file_image_path_from_repo, hydrate_window_thumbs, image_from_rgba,
-        image_grid_layout, incremental_thumb_candidates, item_count_model, layout_all_groups,
-        looks_like_svg, make_view, plan_incremental_append, prefix_layout_drift,
-        preview_is_image_file, reapply_favorite_overrides, reconcile_window_flags,
-        thumb_image_bytes, version_gt, viewport_needs_fill, window_group_range,
+        image_grid_layout, item_count_model, layout_all_groups, looks_like_svg, make_view,
+        max_main_scroll_y, normalize_scroll_y, plan_incremental_append, preview_is_image_file,
+        reapply_favorite_overrides, reconcile_window_flags, thumb_image_bytes, version_gt,
+        viewport_needs_fill, wheel_delta_to_notches, wheel_ease_factor, window_group_range,
         window_needs_resend, ByteBudgetCache, Cipher, ClipItem, Image, ItemGroupView, ItemView,
-        ListQueryKey, Model, ModelRc, Repo, VecModel, PAGE_MAIN, PAGE_SETTINGS, THUMB_BUDGET_BYTES,
-        THUMB_CACHE, UI_FLAGS,
+        ListQueryKey, Model, ModelRc, Repo, VecModel, WheelSmoother, PAGE_MAIN, PAGE_SETTINGS,
+        THUMB_BUDGET_BYTES, THUMB_CACHE, UI_FLAGS, WHEEL_SMOOTH_MAX_DT,
     };
     use std::collections::{HashMap, HashSet};
 
@@ -4621,6 +5193,20 @@ mod tests {
         let (w, h, rgba) = decode_image_rgba(&png, 100).unwrap();
         assert_eq!((w, h), (3, 2));
         assert_eq!(&rgba[..4], &[10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn hidden_trim_keeps_recent_entries_and_preserves_visible_budget() {
+        let mut cache = ByteBudgetCache::new(12);
+        for id in 1..=3 {
+            cache.insert(id, id, 4, &HashSet::new());
+        }
+        cache.get(1);
+        assert_eq!(cache.trim_to(4, &HashSet::new()), vec![2, 3]);
+        assert!(cache.contains(1));
+        assert_eq!(cache.total_bytes, 4);
+        assert!(cache.insert(4, 4, 8, &HashSet::new()).is_empty());
+        assert_eq!(cache.total_bytes, 12);
     }
 
     #[test]
@@ -4985,13 +5571,9 @@ mod tests {
         let suffix = &items[plan.from..];
         let kinds = compute_group_kinds(suffix);
         let views = view_for_test(suffix, &kinds, multi);
-        let Some((_cut, geom, height)) = append_group_layout(
-            &mut layout.groups,
-            &views,
-            &kinds,
-            plan.from,
-            plan.continues_text_run,
-        ) else {
+        let Some((_cut, geom, height)) =
+            append_group_layout(&mut layout.groups, &views, &kinds, plan)
+        else {
             return false;
         };
         layout.geom.extend(geom);
@@ -5150,6 +5732,35 @@ mod tests {
 
     /// 追加图片：整个末尾图片 run 的网格列数/卡片宽度会变，必须整段重排并刷新几何。
     #[test]
+    fn emoji_catalog_is_shared_and_has_categories() {
+        let catalog = super::emoji_data();
+        assert!(!catalog.entries.is_empty());
+        assert!(catalog.cats.len() > 1);
+        assert!(std::ptr::eq(catalog, super::emoji_data()));
+    }
+
+    #[test]
+    fn selection_ring_matches_grid_and_text_geometry() {
+        let mut items = vec![test_kind_item(1, "link")];
+        items.extend((2..=25).map(|id| test_kind_item(id, "image")));
+        items.extend((26..=30).map(|id| test_kind_item(id, "text")));
+        let layout = full_test_layout(&items, &HashSet::new());
+        let (cols, w) = image_grid_layout(24);
+        for id in 1..=30 {
+            let (y, h) = layout.geom[&id];
+            let r = super::selection_box(&layout.groups, id, y, h).unwrap();
+            assert_eq!((r.y, r.height), (y, h));
+            if (2..=25).contains(&id) {
+                assert_eq!(r.width, w);
+                assert_eq!(r.x, 8. + ((id - 2) as usize % cols) as f32 * (w + 8.));
+            } else {
+                assert_eq!((r.x, r.width), (8., 678.));
+            }
+        }
+        assert!(super::selection_box(&[], 1, 0., 52.).is_none());
+    }
+
+    #[test]
     fn append_images_recomputes_whole_trailing_run_layout() {
         let multi = HashSet::new();
         let mut items = vec![test_kind_item(1, "link")];
@@ -5305,7 +5916,17 @@ mod tests {
         let suffix = &items[1..];
         let kinds = compute_group_kinds(suffix);
         let views = view_for_test(suffix, &kinds, &multi);
-        assert!(append_group_layout(&mut layout.groups, &views, &kinds, 1, false).is_none());
+        assert!(append_group_layout(
+            &mut layout.groups,
+            &views,
+            &kinds,
+            super::AppendPlan {
+                from: 1,
+                continues_text_run: false,
+                image_run: None
+            }
+        )
+        .is_none());
         assert_eq!(snapshot_groups(&layout.groups), before);
         assert_eq!(layout.groups[0].items, model);
         // 空旧表/空新页也不能“安全增量”，交给全量路径。
@@ -5338,6 +5959,59 @@ mod tests {
         assert_eq!(clamp_main_scroll_y(0.0, 600.0, 600.0), (0.0, false));
         assert_eq!(clamp_main_scroll_y(f32::NAN, 600.0, 600.0), (0.0, true));
         assert_eq!(clamp_main_scroll_y(10.0, f32::NAN, 600.0), (0.0, true));
+    }
+
+    #[test]
+    fn sliding_preserves_overlapping_groups_in_both_directions() {
+        let groups: Vec<_> = (0..20)
+            .map(|i| ItemGroupView {
+                offset_y: i as f32,
+                ..Default::default()
+            })
+            .collect();
+        let model = VecModel::from(groups[4..9].to_vec());
+        let mut old = 4..9;
+        for next in [6..12, 3..10, 4..8, 2..11, 9..12] {
+            let mut incoming = groups[next.clone()].to_vec();
+            for i in old.clone().filter(|i| next.contains(i)) {
+                incoming[i - next.start].offset_y = -1.0;
+            }
+            assert!(super::slide_window(&model, old, next.start, &mut incoming));
+            assert_eq!(model.row_count(), next.len());
+            for (index, value) in next.clone().enumerate() {
+                assert_eq!(model.row_data(index).unwrap().offset_y, value as f32);
+            }
+            old = next;
+        }
+        assert!(!super::slide_window(
+            &model,
+            old,
+            12,
+            &mut groups[12..15].to_vec()
+        ));
+        assert!(!super::slide_window(
+            &model,
+            8..12,
+            9,
+            &mut groups[9..15].to_vec()
+        ));
+    }
+
+    #[test]
+    fn buffered_window_reuses_small_moves_and_covers_jumps() {
+        let items: Vec<_> = (1..=100).map(|id| test_kind_item(id, "link")).collect();
+        let layout = full_test_layout(&items, &HashSet::new());
+        let groups = &layout.groups;
+        let range = |y, prev, force| super::buffered_group_range(groups, y, 400.0, prev, force);
+        let initial = range(0.0, (0, 0), true);
+        assert_eq!(initial, range(90.0, initial, false));
+        let mut prev = initial;
+        for y in [1200.0, layout.height - 400.0, 700.0, 0.0] {
+            prev = range(y, prev, false);
+            let (a, b) = window_group_range(groups, y, 400.0, 32.0);
+            assert!(prev.0 <= a && a < b && b <= prev.1);
+        }
+        assert_eq!(range(0.0, (0, groups.len()), true), initial);
     }
 
     /// P4 修复：筛选/搜索/删除使内容变短后，旧深滚动值未经 clamp 会选到空窗口；
@@ -5389,57 +6063,24 @@ mod tests {
         assert!(window_needs_resend(1, 0));
     }
 
-    /// P4 增量编排：前缀 file 行的 image_thumb 占位与缓存不一致时必须回退全量。
     #[test]
-    fn prefix_layout_drift_detects_file_thumbnail_placeholder_mismatch() {
-        let mut file_view = test_view(7, false, false);
-        file_view.kind = "file".into();
-        file_view.is_file = true;
-        file_view.image_thumb = false;
-        let other = test_view(8, false, false); // image_thumb=true 但 kind=text，不参与校验
-        let group = ItemGroupView {
-            kind: "single".into(),
-            height: 86.0,
-            cols: 1,
-            card_width: 108.0,
-            items: ModelRc::new(VecModel::from(vec![file_view.clone(), other])),
-            gap_top: 0.0,
-            gap_bottom: 8.0,
-            round_top: true,
-            round_bottom: true,
-            offset_y: 0.0,
-        };
-        let groups = vec![group];
-        assert!(!prefix_layout_drift(&groups, 0, |_| true), "cut 之外不检查");
-        assert!(
-            !prefix_layout_drift(&groups, 1, |_| false),
-            "file 占位 false 与缓存 miss 一致"
-        );
-        assert!(
-            prefix_layout_drift(&groups, 1, |_| true),
-            "缓存命中而前缀占位 false：需回退全量"
-        );
-
-        let mut cached_view = file_view;
-        cached_view.image_thumb = true;
-        let cached_group = ItemGroupView {
-            kind: "single".into(),
-            height: 138.0,
-            cols: 1,
-            card_width: 108.0,
-            items: ModelRc::new(VecModel::from(vec![cached_view])),
-            gap_top: 0.0,
-            gap_bottom: 8.0,
-            round_top: true,
-            round_bottom: true,
-            offset_y: 0.0,
-        };
-        let cached_groups = [cached_group];
-        assert!(!prefix_layout_drift(&cached_groups, 1, |_| true));
-        assert!(
-            prefix_layout_drift(&cached_groups, 1, |_| false),
-            "缓存被淘汰而占位 true：需回退全量"
-        );
+    fn image_tail_reuses_complete_blocks_and_preserves_grid() {
+        let multi = HashSet::new();
+        let items: Vec<_> = (1..=160).map(|id| test_kind_item(id, "image")).collect();
+        for old in 1..125 {
+            let mut layout = full_test_layout(&items[..old], &multi);
+            let plan = plan_incremental_append(&items[..old], &items[old..old + 20]).unwrap();
+            if old >= 20 && image_grid_layout(old).0 == image_grid_layout(old + 20).0 {
+                assert!(old - plan.from <= image_grid_layout(old).0 * 2);
+            }
+            assert!(append_test_layout(
+                &mut layout,
+                &items[..old + 20],
+                old,
+                &multi
+            ));
+            assert_layouts_equal(&layout, &full_test_layout(&items[..old + 20], &multi));
+        }
     }
 
     /// P4 修复：入场动画只随首屏窗口快照发送一次；之后重发窗口不再重放淡入。
@@ -5483,20 +6124,226 @@ mod tests {
         assert_eq!(canonical[0].items, model);
     }
 
-    /// P4 修复：增量预解码候选只来自 suffix 的 file 行，且跳过已缓存/已失败。
     #[test]
-    fn incremental_preload_candidates_are_suffix_only_image_files() {
+    fn patch_updates_only_one_window_group_without_retaining_pixels_in_layout() {
+        let items: Vec<_> = (1..=20).map(|id| test_kind_item(id, "image")).collect();
+        let layout = full_test_layout(&items, &HashSet::new());
+        let window = ModelRc::new(VecModel::from(layout.groups.clone()));
+        let image = image_from_rgba(1, 1, &[255; 4]);
+        super::patch_thumbnail(&window, 1, image);
+        assert_eq!(
+            window
+                .row_data(0)
+                .unwrap()
+                .items
+                .row_data(0)
+                .unwrap()
+                .thumb
+                .size()
+                .width,
+            1
+        );
+        assert_eq!(
+            layout.groups[0]
+                .items
+                .row_data(0)
+                .unwrap()
+                .thumb
+                .size()
+                .width,
+            0
+        );
+        assert_eq!(window.row_data(1).unwrap().items, layout.groups[1].items);
+    }
+    #[test]
+    fn single_image_file_reserves_slot_without_cached_pixels() {
         let mut file = test_kind_item(1, "file");
-        file.preview = "a.png".into();
-        let mut cached_file = test_kind_item(2, "file");
-        cached_file.preview = "b.png".into();
-        let mut failed_file = test_kind_item(3, "file");
-        failed_file.preview = "c.png".into();
-        let text = test_kind_item(4, "text");
-        let suffix = vec![file, cached_file, failed_file, text];
-        let cached = |id: i64| id == 2;
-        let failed: HashSet<i64> = [3i64].into_iter().collect();
-        let candidates = incremental_thumb_candidates(&suffix, cached, &failed);
-        assert_eq!(candidates, vec![(1, "a.png")]);
+        file.preview = "photo.png".into();
+        assert!(super::thumbnail_slot(&file));
+        file.preview = "photo.png\nsecond.png".into();
+        assert!(!super::thumbnail_slot(&file));
+    }
+
+    // ───────── 鼠标滚轮平滑滚动（纯逻辑） ─────────
+
+    /// 把动画跑到收敛，返回最后一次写出的位置与实际帧数。
+    fn settle(sm: &mut WheelSmoother, max_y: f32) -> (f32, usize) {
+        let mut last = sm.current;
+        for frames in 1..=600 {
+            match sm.step(0.01, max_y) {
+                Some(y) => last = y,
+                None => return (last, frames),
+            }
+        }
+        panic!("平滑滚动未在 600 帧内收敛");
+    }
+
+    #[test]
+    fn paste_requires_current_clipboard_and_matching_target() {
+        use super::{paste_action, PasteAction::*};
+        let now = std::time::Duration::ZERO;
+        assert_eq!(paste_action(1, 2, 1, true, now), Send);
+        assert_eq!(paste_action(1, 2, 2, true, now), Wait);
+        assert_eq!(paste_action(1, 2, 3, true, now), Cancel);
+        assert_eq!(paste_action(1, 2, 1, false, now), Cancel);
+        assert_eq!(
+            paste_action(1, 2, 1, true, std::time::Duration::from_millis(151)),
+            Cancel
+        );
+    }
+
+    #[test]
+    fn wheel_delta_converts_to_notches() {
+        use crate::platform::WHEEL_DELTA_UNIT;
+        assert_eq!(wheel_delta_to_notches(0), 0.0);
+        assert_eq!(wheel_delta_to_notches(WHEEL_DELTA_UNIT), 1.0);
+        assert_eq!(wheel_delta_to_notches(-2 * WHEEL_DELTA_UNIT), -2.0);
+        // 精密触控板会给出分数 delta，按比例换算成 notch
+        assert!((wheel_delta_to_notches(40) - 1.0 / 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn wheel_ease_factor_is_monotone_and_never_reaches_one() {
+        assert_eq!(wheel_ease_factor(0.0), 0.0);
+        assert_eq!(wheel_ease_factor(-1.0), 0.0);
+        assert_eq!(wheel_ease_factor(f32::NAN), 0.0);
+        let mut prev = 0.0;
+        for dt in [0.001f32, 0.004, 0.008, 0.010, 0.016, 0.033] {
+            let k = wheel_ease_factor(dt);
+            assert!(k > prev, "缓动系数应随 dt 单调增大");
+            assert!(k < 1.0, "缓动系数必须 < 1，否则会越过目标");
+            prev = k;
+        }
+        // dt 被夹到上限：卡顿后的第一帧不会一口气吃掉整段距离
+        assert_eq!(
+            wheel_ease_factor(10.0),
+            wheel_ease_factor(WHEEL_SMOOTH_MAX_DT)
+        );
+    }
+
+    #[test]
+    fn max_main_scroll_and_normalize_handle_degenerate_input() {
+        assert_eq!(max_main_scroll_y(2000.0, 600.0), 1400.0);
+        assert_eq!(max_main_scroll_y(600.0, 600.0), 0.0);
+        assert_eq!(max_main_scroll_y(500.0, 600.0), 0.0);
+        assert_eq!(max_main_scroll_y(f32::NAN, 600.0), 0.0);
+        assert_eq!(max_main_scroll_y(2000.0, f32::NAN), 0.0);
+        assert_eq!(normalize_scroll_y(-12.0), 0.0);
+        assert_eq!(normalize_scroll_y(f32::NAN), 0.0);
+        assert_eq!(normalize_scroll_y(f32::INFINITY), 0.0);
+        assert_eq!(normalize_scroll_y(120.0), 120.0);
+    }
+
+    /// 正 notch = 向上滚 = 内容 y 减小；负 notch 反之。
+    #[test]
+    fn wheel_notch_direction_matches_content_coordinates() {
+        let mut up = WheelSmoother::new();
+        up.cancel(300.0);
+        up.push_wheel_notches(2.0);
+        let (up_y, _) = settle(&mut up, 1000.0);
+        assert_eq!(up_y, 180.0, "向上滚 2 notch = 上移 120px");
+
+        let mut down = WheelSmoother::new();
+        down.cancel(300.0);
+        down.push_wheel_notches(-2.0);
+        let (down_y, _) = settle(&mut down, 1000.0);
+        assert_eq!(down_y, 420.0, "向下滚 2 notch = 下移 120px");
+    }
+
+    /// 连续滚轮只累积 target，不从当前位置重新起算。
+    #[test]
+    fn wheel_notches_accumulate_on_target() {
+        let mut sm = WheelSmoother::new();
+        sm.cancel(300.0);
+        // 两批 notch 之间不推进：一次到位 180px
+        sm.push_wheel_notches(1.0);
+        sm.push_wheel_notches(2.0);
+        let (y, _) = settle(&mut sm, 1000.0);
+        assert_eq!(y, 120.0);
+
+        // 反向滚动从实际位置重新起步。
+        let mut mid = WheelSmoother::new();
+        mid.cancel(300.0);
+        mid.push_wheel_notches(1.0);
+        let first = mid.step(0.01, 1000.0).unwrap();
+        assert!(first < 300.0 && first > 240.0);
+        mid.push_wheel_notches(-1.0);
+        assert!(mid.step(0.01, 1000.0).unwrap() > first);
+        let (y, _) = settle(&mut mid, 1000.0);
+        assert_eq!(y, first + 60.0);
+    }
+
+    #[test]
+    fn wheel_target_is_clamped_to_content_range() {
+        let mut top = WheelSmoother::new();
+        top.cancel(30.0);
+        top.push_wheel_notches(10.0); // 向上远超顶端
+        let (y, _) = settle(&mut top, 1000.0);
+        assert_eq!(y, 0.0);
+
+        let mut bottom = WheelSmoother::new();
+        bottom.cancel(950.0);
+        bottom.push_wheel_notches(-10.0); // 向下超出 max_y
+        let (y, _) = settle(&mut bottom, 1000.0);
+        assert_eq!(y, 1000.0);
+    }
+
+    /// 内容变短（重新筛选 / 删除条目 / 窗口变高）后 target 必须重新夹紧。
+    #[test]
+    fn wheel_target_reclamps_when_content_shrinks() {
+        let mut sm = WheelSmoother::new();
+        sm.cancel(900.0);
+        sm.push_wheel_notches(-5.0);
+        let (y, _) = settle(&mut sm, 100.0);
+        assert_eq!(y, 100.0);
+    }
+
+    #[test]
+    fn wheel_animation_approaches_target_monotonically_without_overshoot() {
+        let mut sm = WheelSmoother::new();
+        sm.cancel(0.0);
+        sm.push_wheel_notches(-5.0); // 向下 300px
+        let target_y = 300.0;
+        let mut prev = 0.0;
+        let mut frames = 0;
+        while let Some(y) = sm.step(0.01, 1000.0) {
+            frames += 1;
+            assert!(y >= prev, "逼近过程必须单调，不能往回跳");
+            assert!(y <= target_y, "绝不能越过目标（不过冲）");
+            prev = y;
+        }
+        assert_eq!(prev, target_y);
+        assert!(frames > 3, "应当是逐帧缓动而不是一帧瞬移");
+        assert!(frames < 200, "应当在合理帧数内收敛");
+    }
+
+    #[test]
+    fn external_scroll_change_cancels_animation() {
+        let mut sm = WheelSmoother::new();
+        sm.cancel(300.0);
+        sm.push_wheel_notches(-4.0);
+        let first = sm.step(0.01, 1000.0).unwrap();
+        assert!(first > 300.0 && first < 540.0);
+        // 真实值与上次写出的一致：不算外部改写
+        assert!(!sm.observe(first));
+        // 滚动条拖动 / 键盘 / 回顶部把真实值改回去
+        assert!(sm.observe(0.0));
+        assert_eq!(sm.step(0.01, 1000.0), None, "外部改写后动画应立刻放弃");
+        // 放弃后仍可继续用滚轮，从新基准起算
+        sm.push_wheel_notches(-1.0);
+        let (y, _) = settle(&mut sm, 1000.0);
+        assert_eq!(y, 60.0);
+    }
+
+    #[test]
+    fn cancel_aligns_to_actual_and_drops_pending_notches() {
+        let mut sm = WheelSmoother::new();
+        sm.cancel(300.0);
+        sm.push_wheel_notches(-8.0);
+        sm.cancel(120.0);
+        assert_eq!(sm.step(0.01, 1000.0), None);
+        assert!(!sm.has_work());
+        assert_eq!(sm.current, 120.0);
+        assert_eq!(sm.target, 120.0);
     }
 }
