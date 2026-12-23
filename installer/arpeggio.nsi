@@ -20,6 +20,7 @@ Unicode true
 !include "FileFunc.nsh"
 !include "x64.nsh"
 !include "nsDialogs.nsh"
+!include "WinMessages.nsh"
 
 !ifndef APP_NAME
   !define APP_NAME "Arpeggio"
@@ -48,7 +49,7 @@ Unicode true
 ; ---------------------------------------------------------------------------
 !ifdef TEST_MODE
   !ifndef TEST_ROOT
-    !define TEST_ROOT "D:\Projects\.meta\crequency\arpeggio\installer-flow\sandbox"
+    !define TEST_ROOT "D:\Projects\.meta\crequency\arpeggio\installer-flow-v2\sandbox"
   !endif
   !define REG_USER_PREFIX "Software\ArpeggioInstallerTest\User\"
   !define REG_GLOBAL_PREFIX "Software\ArpeggioInstallerTest\Global\"
@@ -61,6 +62,17 @@ Unicode true
   !define REG_GLOBAL_ROOT HKLM
   !define RUN_REG_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
   !define LANG_REG_KEY "Software\Arpeggio\Installer"
+!endif
+
+; The main window looked for by FindWindow. TEST_MODE uses a distinct test
+; window so a real running Arpeggio instance is never detected or terminated
+; by the isolated harness or test builds.
+!ifdef TEST_MODE
+  !define ARPEGGIO_WINDOW_CLASS "ArpeggioInstallerTest Window Class"
+  !define ARPEGGIO_WINDOW_TITLE "ArpeggioInstallerTest"
+!else
+  !define ARPEGGIO_WINDOW_CLASS "Window Class"
+  !define ARPEGGIO_WINDOW_TITLE "Arpeggio"
 !endif
 
 !define APP_KEY_USER "${REG_USER_PREFIX}Software\Arpeggio"
@@ -149,13 +161,77 @@ LangString InstallTypeSubtitle ${LANG_French} "Choisissez si Arpeggio doit être
 LangString InstallTypeSubtitle ${LANG_German} "Wählen Sie, ob Arpeggio nur für Sie oder für alle Benutzer dieses Computers installiert werden soll."
 LangString InstallTypeSubtitle ${LANG_Spanish} "Elija si Arpeggio se instalará solo para usted o para todos los usuarios de este equipo."
 
-LangString InstallTypeIntro ${LANG_English} "Select the installation scope. To change it later, uninstall Arpeggio and run the installer again."
-LangString InstallTypeIntro ${LANG_SimpChinese} "请选择安装范围。之后如需更改，请先卸载 Arpeggio，再重新运行安装程序。"
-LangString InstallTypeIntro ${LANG_Japanese} "インストール範囲を選択してください。後から変更するには、Arpeggio をアンインストールしてからインストーラーを再実行してください。"
-LangString InstallTypeIntro ${LANG_Korean} "설치 범위를 선택하세요. 나중에 변경하려면 Arpeggio를 제거한 후 설치 프로그램을 다시 실행하세요."
-LangString InstallTypeIntro ${LANG_French} "Sélectionnez la portée de l’installation. Pour la modifier plus tard, désinstallez Arpeggio puis relancez l’installateur."
-LangString InstallTypeIntro ${LANG_German} "Wählen Sie den Installationsbereich. Um ihn später zu ändern, deinstallieren Sie Arpeggio und starten Sie das Installationsprogramm erneut."
-LangString InstallTypeIntro ${LANG_Spanish} "Seleccione el alcance de la instalación. Para cambiarlo más adelante, desinstale Arpeggio y vuelva a ejecutar el instalador."
+LangString InstallTypeIntro ${LANG_English} "Select the installation scope for Arpeggio."
+LangString InstallTypeIntro ${LANG_SimpChinese} "请选择 Arpeggio 的安装范围。"
+LangString InstallTypeIntro ${LANG_Japanese} "Arpeggio のインストール範囲を選択してください。"
+LangString InstallTypeIntro ${LANG_Korean} "Arpeggio의 설치 범위를 선택하세요."
+LangString InstallTypeIntro ${LANG_French} "Sélectionnez la portée d’installation pour Arpeggio."
+LangString InstallTypeIntro ${LANG_German} "Wählen Sie den Installationsbereich für Arpeggio."
+LangString InstallTypeIntro ${LANG_Spanish} "Seleccione el alcance de instalación de Arpeggio."
+
+LangString InstallTypeSubtitleLocked ${LANG_English} "Arpeggio is already installed. The installation type is locked to match the existing installation."
+LangString InstallTypeSubtitleLocked ${LANG_SimpChinese} "Arpeggio 已安装。安装类型已锁定为与现有安装一致。"
+LangString InstallTypeSubtitleLocked ${LANG_Japanese} "Arpeggio は既にインストールされています。インストールの種類は既存のインストールに合わせてロックされています。"
+LangString InstallTypeSubtitleLocked ${LANG_Korean} "Arpeggio가 이미 설치되어 있습니다. 설치 유형이 기존 설치에 맞게 잠겨 있습니다."
+LangString InstallTypeSubtitleLocked ${LANG_French} "Arpeggio est déjà installé. Le type d’installation est verrouillé pour correspondre à l’installation existante."
+LangString InstallTypeSubtitleLocked ${LANG_German} "Arpeggio ist bereits installiert. Die Installationsart ist passend zur vorhandenen Installation gesperrt."
+LangString InstallTypeSubtitleLocked ${LANG_Spanish} "Arpeggio ya está instalado. El tipo de instalación está bloqueado para coincidir con la instalación existente."
+
+LangString InstalledHere ${LANG_English} "Arpeggio is already installed here:"
+LangString InstalledHere ${LANG_SimpChinese} "Arpeggio 已安装在此范围："
+LangString InstalledHere ${LANG_Japanese} "Arpeggio はこの範囲に既にインストールされています:"
+LangString InstalledHere ${LANG_Korean} "Arpeggio가 이 범위에 이미 설치되어 있습니다:"
+LangString InstalledHere ${LANG_French} "Arpeggio est déjà installé ici :"
+LangString InstalledHere ${LANG_German} "Arpeggio ist hier bereits installiert:"
+LangString InstalledHere ${LANG_Spanish} "Arpeggio ya está instalado aquí:"
+
+LangString InstallTypeChange ${LANG_English} "Change installation type…"
+LangString InstallTypeChange ${LANG_SimpChinese} "更改安装类型…"
+LangString InstallTypeChange ${LANG_Japanese} "インストールの種類を変更…"
+LangString InstallTypeChange ${LANG_Korean} "설치 유형 변경…"
+LangString InstallTypeChange ${LANG_French} "Modifier le type d’installation…"
+LangString InstallTypeChange ${LANG_German} "Installationsart ändern…"
+LangString InstallTypeChange ${LANG_Spanish} "Cambiar el tipo de instalación…"
+
+LangString InstallTypeChangeConfirm ${LANG_English} "The existing Arpeggio installation will be uninstalled first (your configuration and clipboard data are kept), and then you can choose a new installation type. Continue?"
+LangString InstallTypeChangeConfirm ${LANG_SimpChinese} "将先卸载现有的 Arpeggio 安装（保留配置和剪贴板数据），然后你可以选择新的安装类型。继续吗？"
+LangString InstallTypeChangeConfirm ${LANG_Japanese} "既存の Arpeggio を先にアンインストールし（設定とクリップボードのデータは保持されます）、その後、新しいインストールの種類を選択できます。続行しますか？"
+LangString InstallTypeChangeConfirm ${LANG_Korean} "기존 Arpeggio 설치를 먼저 제거하며(설정과 클립보드 데이터는 유지됩니다) 그다음 새 설치 유형을 선택할 수 있습니다. 계속하시겠습니까?"
+LangString InstallTypeChangeConfirm ${LANG_French} "L’installation existante d’Arpeggio sera d’abord désinstallée (votre configuration et les données du presse-papiers sont conservées), puis vous pourrez choisir un nouveau type d’installation. Continuer ?"
+LangString InstallTypeChangeConfirm ${LANG_German} "Die vorhandene Arpeggio-Installation wird zuerst deinstalliert (Ihre Konfiguration und die Zwischenablagendaten bleiben erhalten). Anschließend können Sie eine neue Installationsart wählen. Fortfahren?"
+LangString InstallTypeChangeConfirm ${LANG_Spanish} "Primero se desinstalará la instalación existente de Arpeggio (se conservan la configuración y los datos del portapapeles) y después podrá elegir un nuevo tipo de instalación. ¿Desea continuar?"
+
+LangString InstallTypeChangeDone ${LANG_English} "The existing Arpeggio installation was removed. Choose the installation type you want, then click Next to install."
+LangString InstallTypeChangeDone ${LANG_SimpChinese} "现有 Arpeggio 安装已卸载。请选择所需的安装类型，然后点击“下一步”安装。"
+LangString InstallTypeChangeDone ${LANG_Japanese} "既存の Arpeggio を削除しました。インストールの種類を選択し、[次へ] をクリックしてインストールしてください。"
+LangString InstallTypeChangeDone ${LANG_Korean} "기존 Arpeggio 설치를 제거했습니다. 설치 유형을 선택한 다음 [다음]을 클릭하여 설치하세요."
+LangString InstallTypeChangeDone ${LANG_French} "L’installation existante d’Arpeggio a été supprimée. Choisissez le type d’installation souhaité, puis cliquez sur Suivant pour installer."
+LangString InstallTypeChangeDone ${LANG_German} "Die vorhandene Arpeggio-Installation wurde entfernt. Wählen Sie die gewünschte Installationsart und klicken Sie dann auf Weiter, um zu installieren."
+LangString InstallTypeChangeDone ${LANG_Spanish} "Se eliminó la instalación existente de Arpeggio. Elija el tipo de instalación que desea y haga clic en Siguiente para instalar."
+
+LangString InstallTypeChangeFailed ${LANG_English} "Arpeggio could not be uninstalled, so the installation type stays locked. The uninstall may have been cancelled, timed out, or failed. You can try again."
+LangString InstallTypeChangeFailed ${LANG_SimpChinese} "无法卸载 Arpeggio，安装类型仍保持锁定。卸载可能被取消、超时或失败。你可以重试。"
+LangString InstallTypeChangeFailed ${LANG_Japanese} "Arpeggio をアンインストールできなかったため、インストールの種類はロックされたままです。キャンセル、タイムアウト、または失敗した可能性があります。再試行できます。"
+LangString InstallTypeChangeFailed ${LANG_Korean} "Arpeggio를 제거하지 못해 설치 유형이 계속 잠겨 있습니다. 취소, 시간 초과 또는 실패였을 수 있습니다. 다시 시도할 수 있습니다."
+LangString InstallTypeChangeFailed ${LANG_French} "Arpeggio n’a pas pu être désinstallé ; le type d’installation reste donc verrouillé. L’opération a peut-être été annulée, a expiré ou a échoué. Vous pouvez réessayer."
+LangString InstallTypeChangeFailed ${LANG_German} "Arpeggio konnte nicht deinstalliert werden; die Installationsart bleibt daher gesperrt. Der Vorgang wurde möglicherweise abgebrochen, hat das Zeitlimit überschritten oder ist fehlgeschlagen. Sie können es erneut versuchen."
+LangString InstallTypeChangeFailed ${LANG_Spanish} "No se pudo desinstalar Arpeggio, por lo que el tipo de instalación sigue bloqueado. Es posible que la desinstalación se haya cancelado, haya agotado el tiempo de espera o haya fallado. Puede intentarlo de nuevo."
+
+LangString AppRunningPrompt ${LANG_English} "Arpeggio is still running. It must be closed before continuing. Close it now?"
+LangString AppRunningPrompt ${LANG_SimpChinese} "Arpeggio 仍在运行。继续之前必须先关闭它。现在关闭吗？"
+LangString AppRunningPrompt ${LANG_Japanese} "Arpeggio が実行中です。続行する前に終了する必要があります。今すぐ終了しますか？"
+LangString AppRunningPrompt ${LANG_Korean} "Arpeggio가 실행 중입니다. 계속하기 전에 닫아야 합니다. 지금 닫을까요?"
+LangString AppRunningPrompt ${LANG_French} "Arpeggio est toujours en cours d’exécution. Il doit être fermé avant de continuer. Le fermer maintenant ?"
+LangString AppRunningPrompt ${LANG_German} "Arpeggio läuft noch. Es muss geschlossen werden, bevor Sie fortfahren können. Jetzt schließen?"
+LangString AppRunningPrompt ${LANG_Spanish} "Arpeggio sigue en ejecución. Debe cerrarse antes de continuar. ¿Cerrarlo ahora?"
+
+LangString AppRunningCloseFailed ${LANG_English} "Arpeggio could not be closed. Close it manually (or run the installer as administrator if it was started elevated), then try again."
+LangString AppRunningCloseFailed ${LANG_SimpChinese} "无法关闭 Arpeggio。请手动关闭它（如果它以管理员身份运行，请以管理员身份运行安装程序），然后重试。"
+LangString AppRunningCloseFailed ${LANG_Japanese} "Arpeggio を終了できませんでした。手動で終了するか（管理者として起動している場合はインストーラーを管理者として実行し）、再試行してください。"
+LangString AppRunningCloseFailed ${LANG_Korean} "Arpeggio를 닫지 못했습니다. 수동으로 닫거나(관리자 권한으로 실행 중인 경우 설치 프로그램을 관리자 권한으로 실행) 다시 시도하세요."
+LangString AppRunningCloseFailed ${LANG_French} "Impossible de fermer Arpeggio. Fermez-le manuellement (ou exécutez l’installateur en tant qu’administrateur s’il a été lancé avec des droits élevés), puis réessayez."
+LangString AppRunningCloseFailed ${LANG_German} "Arpeggio konnte nicht geschlossen werden. Schließen Sie es manuell (oder starten Sie den Installateur als Administrator, wenn es erhöht gestartet wurde) und versuchen Sie es dann erneut."
+LangString AppRunningCloseFailed ${LANG_Spanish} "No se pudo cerrar Arpeggio. Ciérrelo manualmente (o ejecute el instalador como administrador si se inició con privilegios elevados) e inténtelo de nuevo."
 
 LangString InstallTypeUser ${LANG_English} "User Installation"
 LangString InstallTypeUser ${LANG_SimpChinese} "用户安装（仅当前用户）"
@@ -188,22 +264,6 @@ LangString InstallTypeGlobalDesc ${LANG_Korean} "모든 사용자를 위한 설�
 LangString InstallTypeGlobalDesc ${LANG_French} "Pour tous les utilisateurs. Nécessite l’approbation d’un administrateur (UAC). Installation dans Program Files."
 LangString InstallTypeGlobalDesc ${LANG_German} "Für alle Benutzer. Erfordert eine Administratorbestätigung (UAC). Wird in Program Files installiert."
 LangString InstallTypeGlobalDesc ${LANG_Spanish} "Para todos los usuarios. Requiere la aprobación de un administrador (UAC). Se instala en Program Files."
-
-LangString OtherScopeInstalled ${LANG_English} "Arpeggio is already installed in the other installation scope:"
-LangString OtherScopeInstalled ${LANG_SimpChinese} "Arpeggio 已在另一个安装范围中安装："
-LangString OtherScopeInstalled ${LANG_Japanese} "Arpeggio は別のインストール範囲に既にインストールされています:"
-LangString OtherScopeInstalled ${LANG_Korean} "Arpeggio가 다른 설치 범위에 이미 설치되어 있습니다:"
-LangString OtherScopeInstalled ${LANG_French} "Arpeggio est déjà installé dans l’autre portée d’installation :"
-LangString OtherScopeInstalled ${LANG_German} "Arpeggio ist bereits im anderen Installationsbereich installiert:"
-LangString OtherScopeInstalled ${LANG_Spanish} "Arpeggio ya está instalado en el otro alcance de instalación:"
-
-LangString OtherScopeHint ${LANG_English} "Installing in both scopes at once is not recommended. To switch scopes, uninstall the existing copy first. If you continue, both installations share the desktop shortcut and the startup entry. Continue anyway?"
-LangString OtherScopeHint ${LANG_SimpChinese} "不建议同时在两个范围中安装。如需切换范围，请先卸载现有安装。若继续，两个安装将共用桌面快捷方式和自启动项。仍要继续吗？"
-LangString OtherScopeHint ${LANG_Japanese} "両方の範囲に同時にインストールすることはおすすめしません。範囲を切り替えるには、既存のインストールを先にアンインストールしてください。続行すると、両方のインストールがデスクトップのショートカットとスタートアップ エントリを共有します。このまま続行しますか？"
-LangString OtherScopeHint ${LANG_Korean} "두 범위에 동시에 설치하는 것은 권장하지 않습니다. 설치 범위를 변경하려면 기존 설치를 먼저 제거하세요. 계속하면 두 설치가 바탕 화면 바로 가기와 시작 항목을 공유합니다. 계속하시겠습니까?"
-LangString OtherScopeHint ${LANG_French} "L’installation simultanée dans les deux portées n’est pas recommandée. Pour changer de portée, désinstallez d’abord la copie existante. Si vous continuez, les deux installations partageront le raccourci du bureau et l’entrée de démarrage. Voulez-vous continuer ?"
-LangString OtherScopeHint ${LANG_German} "Eine gleichzeitige Installation in beiden Bereichen wird nicht empfohlen. Um den Bereich zu wechseln, deinstallieren Sie zuerst die vorhandene Kopie. Wenn Sie fortfahren, teilen sich beide Installationen die Desktop-Verknüpfung und den Autostart-Eintrag. Möchten Sie trotzdem fortfahren?"
-LangString OtherScopeHint ${LANG_Spanish} "No se recomienda instalar en ambos alcances a la vez. Para cambiar de alcance, desinstale primero la copia existente. Si continúa, ambas instalaciones compartirán el acceso directo del escritorio y la entrada de inicio. ¿Desea continuar de todos modos?"
 
 ; -- Older (pre-NSIS) Arpeggio installation warning --
 LangString LegacyInstalled ${LANG_English} "An older Arpeggio installation was found (managed by a different installer):"
@@ -322,6 +382,55 @@ Var OptAutoStartCheck
 Var DesktopDir
 Var StartMenuDir
 
+; Existing installation detection and Installation Type lock.
+Var ExistingUser
+Var ExistingGlobal
+Var ExistingLocationUser
+Var ExistingLocationGlobal
+Var ExistingRecordedModeUser
+Var ExistingRecordedModeGlobal
+Var ExistingUninstallUser
+Var ExistingUninstallGlobal
+Var ExistingMode
+Var ExistingStatusText
+Var InstallLocked
+Var JustChanged
+Var UiRadiosEnabled
+Var UiChangeVisible
+Var CheckScope
+Var CheckPresent
+Var CheckLocation
+Var CheckRecordedMode
+Var CheckUninstall
+Var ChangeResult
+Var ChangeFailed
+Var ChangeUserWas
+Var ChangeGlobalWas
+Var ChangeUserDir
+Var ChangeGlobalDir
+Var WaitScope
+Var WaitDir
+Var WaitOk
+Var WaitTime
+Var WaitTimeoutMs
+Var ArpeggioHwnd
+Var ArpeggioPid
+Var ArpeggioCheck
+Var InstallTypeIntroLabel
+Var InstallTypeChangeButton
+!ifdef TEST_MODE
+Var TestIgnoreLock
+Var TestChangeTo
+Var TestRequestedMode
+Var TestChangeOk
+Var TestChangeFailReason
+Var TestBeforeLocked
+Var TestBeforeMode
+Var TestBeforeInstallMode
+Var TestBeforeUser
+Var TestBeforeGlobal
+!endif
+
 ; ---------------------------------------------------------------------------
 ; Helpers
 ; ---------------------------------------------------------------------------
@@ -371,23 +480,408 @@ Function CheckAdmin
     StrCpy $IsAdmin "1"
   ${EndIf}
 FunctionEnd
+; ---------------------------------------------------------------------------
+; Existing installation detection (both registry scopes)
+; ---------------------------------------------------------------------------
 
-; Warn (Yes/No) when the other scope already has Arpeggio installed.
-; Aborts the page leave callback so the user can go back and change scope.
-Function WarnExistingInstalls
-  StrCpy $1 ""
-  ${If} $InstallMode == "global"
-    ReadRegStr $0 HKCU "${UNINSTALL_KEY_USER}" "InstallLocation"
+; Reads one scope's uninstall registry key. Sets $CheckPresent,
+; $CheckLocation, $CheckRecordedMode and $CheckUninstall.
+; Requires $CheckScope ("user" or "global").
+Function CheckScopeInstall
+  StrCpy $CheckPresent "0"
+  StrCpy $CheckLocation ""
+  StrCpy $CheckRecordedMode ""
+  StrCpy $CheckUninstall ""
+  ${If} $CheckScope == "global"
+    ReadRegStr $CheckLocation ${REG_GLOBAL_ROOT} "${UNINSTALL_KEY_GLOBAL}" "InstallLocation"
+    ReadRegStr $CheckRecordedMode ${REG_GLOBAL_ROOT} "${UNINSTALL_KEY_GLOBAL}" "InstallMode"
+    ReadRegStr $CheckUninstall ${REG_GLOBAL_ROOT} "${UNINSTALL_KEY_GLOBAL}" "UninstallString"
   ${Else}
-    ReadRegStr $0 ${REG_GLOBAL_ROOT} "${UNINSTALL_KEY_GLOBAL}" "InstallLocation"
+    ReadRegStr $CheckLocation HKCU "${UNINSTALL_KEY_USER}" "InstallLocation"
+    ReadRegStr $CheckRecordedMode HKCU "${UNINSTALL_KEY_USER}" "InstallMode"
+    ReadRegStr $CheckUninstall HKCU "${UNINSTALL_KEY_USER}" "UninstallString"
   ${EndIf}
-  ${If} $0 != ""
-    StrCpy $1 "$(OtherScopeInstalled)$\r$\n$0$\r$\n$\r$\n$(OtherScopeHint)"
-    MessageBox MB_YESNO|MB_ICONEXCLAMATION $1 IDYES warn_other_scope_yes
-    Abort
-    warn_other_scope_yes:
+  ${If} $CheckLocation != ""
+  ${OrIf} $CheckRecordedMode != ""
+  ${OrIf} $CheckUninstall != ""
+    StrCpy $CheckPresent "1"
+    ${If} $CheckLocation == ""
+      ; InstallLocation is missing: fall back to the default path of this scope.
+      ${If} $CheckScope == "global"
+        !ifdef TEST_MODE
+          StrCpy $CheckLocation "${TEST_ROOT}\global\Program Files\Arpeggio"
+        !else
+          ${If} ${RunningX64}
+            StrCpy $CheckLocation "$PROGRAMFILES64\Arpeggio"
+          ${Else}
+            StrCpy $CheckLocation "$PROGRAMFILES\Arpeggio"
+          ${EndIf}
+        !endif
+      ${Else}
+        !ifdef TEST_MODE
+          StrCpy $CheckLocation "${TEST_ROOT}\user\Programs\Arpeggio"
+        !else
+          StrCpy $CheckLocation "$LOCALAPPDATA\Programs\Arpeggio"
+        !endif
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+; Reads both scopes. When at least one existing installation is found the
+; installation type is locked to it: one scope -> that scope; both -> user
+; (and Change removes both before unlocking).
+Function DetectExistingInstalls
+  StrCpy $CheckScope "user"
+  Call CheckScopeInstall
+  StrCpy $ExistingUser $CheckPresent
+  StrCpy $ExistingLocationUser $CheckLocation
+  StrCpy $ExistingRecordedModeUser $CheckRecordedMode
+  StrCpy $ExistingUninstallUser $CheckUninstall
+
+  StrCpy $CheckScope "global"
+  Call CheckScopeInstall
+  StrCpy $ExistingGlobal $CheckPresent
+  StrCpy $ExistingLocationGlobal $CheckLocation
+  StrCpy $ExistingRecordedModeGlobal $CheckRecordedMode
+  StrCpy $ExistingUninstallGlobal $CheckUninstall
+
+  StrCpy $InstallLocked "0"
+  StrCpy $ExistingMode "none"
+  ${If} $ExistingUser == "1"
+  ${AndIf} $ExistingGlobal == "1"
+    StrCpy $InstallLocked "1"
+    StrCpy $ExistingMode "both"
+    StrCpy $InstallMode "user"
+  ${ElseIf} $ExistingUser == "1"
+    StrCpy $InstallLocked "1"
+    StrCpy $ExistingMode "user"
+    StrCpy $InstallMode "user"
+  ${ElseIf} $ExistingGlobal == "1"
+    StrCpy $InstallLocked "1"
+    StrCpy $ExistingMode "global"
+    StrCpy $InstallMode "global"
   ${EndIf}
 
+  ; Localized status text shown instead of InstallTypeIntro while locked.
+  StrCpy $ExistingStatusText ""
+  ${If} $InstallLocked == "1"
+    StrCpy $ExistingStatusText "$(InstalledHere)"
+    ${If} $ExistingUser == "1"
+      StrCpy $ExistingStatusText "$ExistingStatusText$\r$\n$(InstallTypeUser): $ExistingLocationUser"
+    ${EndIf}
+    ${If} $ExistingGlobal == "1"
+      StrCpy $ExistingStatusText "$ExistingStatusText$\r$\n$(InstallTypeGlobal): $ExistingLocationGlobal"
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+; Installation Type UI state shared by the page and the TEST_MODE probe.
+Function ComputeInstallTypeUiState
+  ${If} $InstallLocked == "1"
+    StrCpy $UiRadiosEnabled "0"
+    StrCpy $UiChangeVisible "1"
+  ${Else}
+    StrCpy $UiRadiosEnabled "1"
+    StrCpy $UiChangeVisible "0"
+  ${EndIf}
+FunctionEnd
+
+; Keeps the radio selection in sync with $InstallMode.
+Function SyncInstallTypeRadios
+  ${If} $InstallMode == "global"
+    ${NSD_SetState} $InstallTypeGlobalRadio ${BST_CHECKED}
+    ${NSD_SetState} $InstallTypeUserRadio ${BST_UNCHECKED}
+  ${Else}
+    ${NSD_SetState} $InstallTypeUserRadio ${BST_CHECKED}
+    ${NSD_SetState} $InstallTypeGlobalRadio ${BST_UNCHECKED}
+  ${EndIf}
+FunctionEnd
+
+; Applies lock/unlock state to the real Installation Type controls. The
+; controls must already exist (end of InstallTypePageShow, or after Change).
+Function RefreshInstallTypeUi
+  Call ComputeInstallTypeUiState
+  Call SyncInstallTypeRadios
+  ${If} $UiRadiosEnabled == "1"
+    EnableWindow $InstallTypeUserRadio 1
+    EnableWindow $InstallTypeGlobalRadio 1
+  ${Else}
+    EnableWindow $InstallTypeUserRadio 0
+    EnableWindow $InstallTypeGlobalRadio 0
+  ${EndIf}
+  ${If} $UiChangeVisible == "1"
+    EnableWindow $InstallTypeChangeButton 1
+    ShowWindow $InstallTypeChangeButton ${SW_SHOW}
+  ${Else}
+    ShowWindow $InstallTypeChangeButton ${SW_HIDE}
+  ${EndIf}
+  ${If} $InstallLocked == "1"
+    ${NSD_SetText} $InstallTypeIntroLabel "$ExistingStatusText"
+    !insertmacro MUI_HEADER_TEXT "$(InstallTypeTitle)" "$(InstallTypeSubtitleLocked)"
+  ${Else}
+    ${If} $JustChanged == "1"
+      ${NSD_SetText} $InstallTypeIntroLabel "$(InstallTypeChangeDone)"
+    ${Else}
+      ${NSD_SetText} $InstallTypeIntroLabel "$(InstallTypeIntro)"
+    ${EndIf}
+    !insertmacro MUI_HEADER_TEXT "$(InstallTypeTitle)" "$(InstallTypeSubtitle)"
+  ${EndIf}
+FunctionEnd
+
+; ---------------------------------------------------------------------------
+; Running-instance handling (shared by installer and uninstaller)
+; ---------------------------------------------------------------------------
+; Production build looks for the app's main window: Slint creates it with
+; class "Window Class" and title "Arpeggio" (ARPEGGIO_WINDOW_CLASS/TITLE above);
+; its own single-instance code looks it up the same way. TEST_MODE uses a
+; dedicated test class/title so it cannot touch a real running app.
+; Silent mode closes it automatically; otherwise the user is asked first.
+; Only the PID owning that window is terminated (never every Arpeggio.exe).
+!macro ARPEGGIO_RUNNING_FUNCTIONS PREFIX
+Function ${PREFIX}FindRunningArpeggio
+  StrCpy $ArpeggioHwnd "0"
+  StrCpy $ArpeggioPid "0"
+  System::Call 'user32::FindWindow(t "${ARPEGGIO_WINDOW_CLASS}", t "${ARPEGGIO_WINDOW_TITLE}") p .r0'
+  ${If} $0 != "0"
+    StrCpy $ArpeggioHwnd $0
+    System::Call 'user32::GetWindowThreadProcessId(p r0, *i .r1) i .r2'
+    StrCpy $ArpeggioPid $1
+  ${EndIf}
+FunctionEnd
+
+Function ${PREFIX}EnsureArpeggioClosed
+  StrCpy $ArpeggioCheck "0"
+  Call ${PREFIX}FindRunningArpeggio
+  ${If} $ArpeggioHwnd == "0"
+    Return
+  ${EndIf}
+  IfSilent ${PREFIX}arpeggio_close
+  MessageBox MB_YESNO|MB_ICONEXCLAMATION "$(AppRunningPrompt)" IDYES ${PREFIX}arpeggio_close
+  StrCpy $ArpeggioCheck "1"
+  Return
+  ${PREFIX}arpeggio_close:
+  ; Terminate the process that owns the main window. OpenProcess with
+  ; PROCESS_TERMINATE fails for an elevated instance when we are not elevated;
+  ; the window is still there afterwards and the wait below reports failure.
+  ${If} $ArpeggioPid != "0"
+    System::Call 'kernel32::OpenProcess(i 0x0001, i 0, i $ArpeggioPid) p .r0'
+    ${If} $0 != "0"
+      System::Call 'kernel32::TerminateProcess(p r0, i 1) i .r1'
+      System::Call 'kernel32::CloseHandle(p r0) i .r2'
+    ${EndIf}
+  ${EndIf}
+
+  StrCpy $R8 "0"
+  ${PREFIX}arpeggio_wait:
+    Sleep 200
+    Call ${PREFIX}FindRunningArpeggio
+    ${If} $ArpeggioHwnd == "0"
+      StrCpy $ArpeggioCheck "0"
+      Return
+    ${EndIf}
+    IntOp $R8 $R8 + 200
+    ${If} $R8 < "5000"
+      Goto ${PREFIX}arpeggio_wait
+    ${EndIf}
+  StrCpy $ArpeggioCheck "2"
+  IfSilent ${PREFIX}arpeggio_failed_done
+  MessageBox MB_OK|MB_ICONSTOP "$(AppRunningCloseFailed)"
+  ${PREFIX}arpeggio_failed_done:
+FunctionEnd
+!macroend
+
+!insertmacro ARPEGGIO_RUNNING_FUNCTIONS ""
+!insertmacro ARPEGGIO_RUNNING_FUNCTIONS "un."
+
+; ---------------------------------------------------------------------------
+; Change installation type: uninstall existing scope(s) first, then unlock
+; ---------------------------------------------------------------------------
+
+; Polls until the scope's uninstall registry values and its files are gone.
+; Inputs: $WaitScope, $WaitDir. Output: $WaitOk ("1" when gone).
+Function WaitForUninstallGone
+  StrCpy $WaitOk "0"
+  StrCpy $WaitTime "0"
+  wait_uninstall_loop:
+    StrCpy $CheckScope $WaitScope
+    Call CheckScopeInstall
+    ${If} $CheckPresent == "0"
+      IfFileExists "$WaitDir\Arpeggio.exe" wait_uninstall_more
+      IfFileExists "$WaitDir\install-scope.txt" wait_uninstall_more
+      IfFileExists "$WaitDir\Uninstall.exe" wait_uninstall_exe_only
+      StrCpy $WaitOk "1"
+      Return
+    ${EndIf}
+    Goto wait_uninstall_more
+  wait_uninstall_exe_only:
+    ; The registry, app exe and scope file are gone, so the uninstaller has
+    ; reached its delete stage. If its own Uninstall.exe delete failed (a
+    ; scanner can hold the just-written exe), remove the leftover ourselves
+    ; and retry the folder; otherwise wait a bit more.
+    Delete "$WaitDir\Uninstall.exe"
+    RMDir "$WaitDir"
+    IfFileExists "$WaitDir\Uninstall.exe" wait_uninstall_more
+    StrCpy $WaitOk "1"
+    Return
+  wait_uninstall_more:
+    ${If} $WaitTime >= $WaitTimeoutMs
+      Return
+    ${EndIf}
+    Sleep 400
+    IntOp $WaitTime $WaitTime + 400
+    Goto wait_uninstall_loop
+FunctionEnd
+
+; Runs one scope's Uninstall.exe /S and waits for it to finish.
+; Inputs: $WaitScope, $WaitDir. Sets $ChangeFailed on failure.
+Function UninstallExistingScope
+  IfFileExists "$WaitDir\Uninstall.exe" 0 uninstall_scope_missing
+  ClearErrors
+  ExecWait '"$WaitDir\Uninstall.exe" /S' $R1
+  ${If} ${Errors}
+    Goto uninstall_scope_missing
+  ${EndIf}
+  ; For a Global installation run from a non-elevated installer, the
+  ; uninstaller handles UAC itself (runas) and the original process exits
+  ; immediately; polling the registry covers that case as well as a cancelled
+  ; UAC prompt (which never removes the key).
+  Call WaitForUninstallGone
+  ${If} $WaitOk != "1"
+    StrCpy $ChangeFailed "1"
+  ${EndIf}
+  Return
+uninstall_scope_missing:
+  StrCpy $ChangeFailed "1"
+FunctionEnd
+
+; Uninstalls every existing scope (one or both), then re-detects the state.
+; Sets $ChangeResult "0" when no installation remains, "1" otherwise.
+; No message boxes and no UI updates here: both the Change button handler and
+; the TEST_MODE command drive this same function.
+Function ChangeInstallTypeCore
+  StrCpy $ChangeResult "1"
+  StrCpy $ChangeFailed "0"
+  Call DetectExistingInstalls
+  ${If} $InstallLocked != "1"
+    StrCpy $ChangeResult "0"
+    Return
+  ${EndIf}
+
+  StrCpy $ChangeUserWas $ExistingUser
+  StrCpy $ChangeGlobalWas $ExistingGlobal
+  StrCpy $ChangeUserDir $ExistingLocationUser
+  StrCpy $ChangeGlobalDir $ExistingLocationGlobal
+
+  ${If} $ChangeUserWas == "1"
+    StrCpy $WaitScope "user"
+    StrCpy $WaitDir $ChangeUserDir
+    Call UninstallExistingScope
+  ${EndIf}
+  ${If} $ChangeFailed == "0"
+  ${AndIf} $ChangeGlobalWas == "1"
+    StrCpy $WaitScope "global"
+    StrCpy $WaitDir $ChangeGlobalDir
+    Call UninstallExistingScope
+  ${EndIf}
+
+  ; The registry is the source of truth. A partially-uninstalled dual-scope
+  ; state stays locked to whatever scope remains, so Change can be retried.
+  Call DetectExistingInstalls
+  ${If} $InstallLocked == "0"
+    StrCpy $ChangeResult "0"
+  ${Else}
+    StrCpy $ChangeResult "1"
+  ${EndIf}
+FunctionEnd
+
+; "Change installation type…" button handler.
+Function InstallTypeChangeOnClick
+  Pop $0
+  ${If} $InstallLocked != "1"
+    Return
+  ${EndIf}
+  MessageBox MB_YESNO|MB_ICONQUESTION "$(InstallTypeChangeConfirm)" IDYES install_type_change_yes
+  Return
+install_type_change_yes:
+  Call EnsureArpeggioClosed
+  ${If} $ArpeggioCheck == "1"
+    Return
+  ${ElseIf} $ArpeggioCheck == "2"
+    ; EnsureArpeggioClosed already showed the localized error.
+    Return
+  ${EndIf}
+  ; Prevent a second click while the uninstall is running.
+  EnableWindow $InstallTypeChangeButton 0
+  Call ChangeInstallTypeCore
+  ${If} $ChangeResult == "0"
+    StrCpy $JustChanged "1"
+    Call RefreshInstallTypeUi
+  ${Else}
+    StrCpy $JustChanged "0"
+    Call RefreshInstallTypeUi
+    MessageBox MB_OK|MB_ICONSTOP "$(InstallTypeChangeFailed)"
+  ${EndIf}
+FunctionEnd
+
+!ifdef TEST_MODE
+; TEST_MODE only: /test-change-to=user|global drives the Change flow without a
+; UI. It runs the same EnsureArpeggioClosed + ChangeInstallTypeCore calls as
+; the button handler, then simulates the user picking the new radio value.
+Function TestRunChangeInstallType
+  StrCpy $TestChangeOk "0"
+  StrCpy $TestChangeFailReason ""
+  StrCpy $TestBeforeLocked $InstallLocked
+  StrCpy $TestBeforeMode $ExistingMode
+  StrCpy $TestBeforeInstallMode $InstallMode
+  StrCpy $TestBeforeUser $ExistingUser
+  StrCpy $TestBeforeGlobal $ExistingGlobal
+
+  Call EnsureArpeggioClosed
+  ${If} $ArpeggioCheck != "0"
+    StrCpy $TestChangeFailReason "running"
+    Goto test_change_write
+  ${EndIf}
+  Call ChangeInstallTypeCore
+  ${If} $ChangeResult == "0"
+    ; The UI handler calls RefreshInstallTypeUi here; these two values are what
+    ; that function derives for the just-unlocked state.
+    StrCpy $TestChangeOk "1"
+    StrCpy $InstallMode $TestChangeTo
+  ${Else}
+    StrCpy $TestChangeFailReason "uninstall"
+  ${EndIf}
+  Call ComputeInstallTypeUiState
+
+  test_change_write:
+  CreateDirectory "${TEST_ROOT}"
+  FileOpen $9 "${TEST_ROOT}\last-change.txt" w
+  FileWrite $9 "trigger=test-command$\r$\n"
+  FileWrite $9 "locked_before=$TestBeforeLocked$\r$\n"
+  FileWrite $9 "existing_before=$TestBeforeMode$\r$\n"
+  FileWrite $9 "existing_user_before=$TestBeforeUser$\r$\n"
+  FileWrite $9 "existing_global_before=$TestBeforeGlobal$\r$\n"
+  FileWrite $9 "lock_before_mode=$TestBeforeInstallMode$\r$\n"
+  FileWrite $9 "running_result=$ArpeggioCheck$\r$\n"
+  FileWrite $9 "result=$ChangeResult$\r$\n"
+  FileWrite $9 "fail_reason=$TestChangeFailReason$\r$\n"
+  FileWrite $9 "chosen_after=$TestChangeTo$\r$\n"
+  FileWrite $9 "locked_after=$InstallLocked$\r$\n"
+  FileWrite $9 "existing_mode_after=$ExistingMode$\r$\n"
+  FileWrite $9 "existing_user_after=$ExistingUser$\r$\n"
+  FileWrite $9 "existing_global_after=$ExistingGlobal$\r$\n"
+  FileWrite $9 "result_mode=$InstallMode$\r$\n"
+  FileWrite $9 "ui_radios_enabled=$UiRadiosEnabled$\r$\n"
+  FileWrite $9 "ui_change_visible=$UiChangeVisible$\r$\n"
+  FileClose $9
+FunctionEnd
+!endif
+
+
+; Older Go/Wails installer warning. An existing NSIS installation is handled
+; by DetectExistingInstalls (locked scope + Change installation type) instead.
+; Warn (Yes/No); Aborts the page leave callback to stay on the type page.
+Function WarnLegacyInstall
   !ifndef TEST_MODE
   ; Older Go/Wails installer: HKLM ...\Uninstall\DynesshelyArpeggio, usually at
   ; "C:\Program Files\Dynesshely\Arpeggio". Warn, never uninstall it silently.
@@ -441,6 +935,7 @@ Function .onInit
   StrCpy $OptAutoStart "0"
   StrCpy $RelaunchFromUser "0"
   StrCpy $LangOverride ""
+  StrCpy $WaitTimeoutMs "60000"
 
   ${GetParameters} $R0
 
@@ -487,6 +982,24 @@ Function .onInit
     ${If} $R1 == "1"
       StrCpy $OptAutoStart "1"
     ${EndIf}
+    ${GetOptions} $R0 "/test-ignore-lock=" $R1
+    ${If} $R1 == "1"
+      StrCpy $TestIgnoreLock "1"
+    ${EndIf}
+    ${GetOptions} $R0 "/test-change-to=" $R1
+    ${If} $R1 == "user"
+    ${OrIf} $R1 == "global"
+      StrCpy $TestChangeTo $R1
+    ${EndIf}
+    ; Optional shorter uninstall wait for timeout tests (milliseconds).
+    ${GetOptions} $R0 "/test-wait-ms=" $R1
+    ${If} $R1 != ""
+      StrCpy $WaitTimeoutMs $R1
+    ${EndIf}
+  !endif
+
+  !ifdef TEST_MODE
+  StrCpy $TestRequestedMode $InstallMode
   !endif
 
   ${If} $RelaunchFromUser != "1"
@@ -496,6 +1009,29 @@ Function .onInit
   ${If} $LangOverride != ""
     StrCpy $LANGUAGE $LangOverride
   ${EndIf}
+
+  ; An existing NSIS installation locks the installation type to its scope.
+  Call DetectExistingInstalls
+
+  !ifdef TEST_MODE
+  ; /test-ignore-lock=1 lets the harness seed a dual-scope state (allows both
+  ; scopes to be installed at once, which the normal UI cannot do anymore).
+  ${If} $TestIgnoreLock == "1"
+    StrCpy $InstallLocked "0"
+    StrCpy $InstallMode $TestRequestedMode
+  ${EndIf}
+  ; /test-change-to=<scope> drives the Change flow silently and then installs
+  ; the chosen scope (the UI stays on the page and waits for the user instead).
+  ${If} $TestChangeTo != ""
+    Call TestRunChangeInstallType
+    ${If} $TestChangeOk != "1"
+      SetErrorLevel 3
+      Quit
+    ${EndIf}
+  ${EndIf}
+  !endif
+
+  Call ComputeInstallTypeUiState
 
   Call ApplyInstallMode
 FunctionEnd
@@ -508,6 +1044,8 @@ Function InstallTypePageShow
     Abort
   ${EndIf}
 
+  StrCpy $JustChanged "0"
+
   !insertmacro MUI_HEADER_TEXT "$(InstallTypeTitle)" "$(InstallTypeSubtitle)"
 
   nsDialogs::Create 1018
@@ -517,33 +1055,51 @@ Function InstallTypePageShow
   ${EndIf}
 
   ${NSD_CreateLabel} 0 0 100% 40u "$(InstallTypeIntro)"
-  Pop $0
+  Pop $InstallTypeIntroLabel
 
-  ${NSD_CreateRadioButton} 0 44u 100% 12u "$(InstallTypeUser)"
+  ; Only visible while an existing installation locks the type.
+  ${NSD_CreateButton} 0 41u 130u 14u "$(InstallTypeChange)"
+  Pop $InstallTypeChangeButton
+  ${NSD_OnClick} $InstallTypeChangeButton InstallTypeChangeOnClick
+
+  ${NSD_CreateRadioButton} 0 57u 100% 12u "$(InstallTypeUser)"
   Pop $InstallTypeUserRadio
-  ${NSD_CreateLabel} 14u 58u -14u 30u "$(InstallTypeUserDesc)"
+  ${NSD_CreateLabel} 14u 69u -14u 24u "$(InstallTypeUserDesc)"
   Pop $0
 
-  ${NSD_CreateRadioButton} 0 94u 100% 12u "$(InstallTypeGlobal)"
+  ${NSD_CreateRadioButton} 0 96u 100% 12u "$(InstallTypeGlobal)"
   Pop $InstallTypeGlobalRadio
-  ${NSD_CreateLabel} 14u 108u -14u 30u "$(InstallTypeGlobalDesc)"
+  ${NSD_CreateLabel} 14u 108u -14u 24u "$(InstallTypeGlobalDesc)"
   Pop $0
 
-  ${If} $InstallMode == "global"
-    ${NSD_Check} $InstallTypeGlobalRadio
-  ${Else}
-    ${NSD_Check} $InstallTypeUserRadio
-  ${EndIf}
+  ; Checks the right radio, disables both when locked, shows/hides Change
+  ; and fills in the locked status text.
+  Call RefreshInstallTypeUi
 
   nsDialogs::Show
 FunctionEnd
 
 Function InstallTypePageLeave
-  ${NSD_GetState} $InstallTypeGlobalRadio $0
-  ${If} $0 == ${BST_CHECKED}
-    StrCpy $InstallMode "global"
+  ${If} $InstallLocked == "1"
+    ; Locked: $InstallMode was set by DetectExistingInstalls. The disabled
+    ; radio controls are deliberately not read as user input in this state.
   ${Else}
-    StrCpy $InstallMode "user"
+    ${NSD_GetState} $InstallTypeGlobalRadio $0
+    ${If} $0 == ${BST_CHECKED}
+      StrCpy $InstallMode "global"
+    ${Else}
+      StrCpy $InstallMode "user"
+    ${EndIf}
+  ${EndIf}
+
+  ; A legacy Go/Wails installation warning (never removed automatically).
+  Call WarnLegacyInstall
+
+  ; A running Arpeggio must be closed before elevation or before any file is
+  ; touched. "No" (or a failed close) aborts this page leave so the page stays.
+  Call EnsureArpeggioClosed
+  ${If} $ArpeggioCheck != "0"
+    Abort
   ${EndIf}
 
   !ifndef TEST_MODE
@@ -565,7 +1121,6 @@ Function InstallTypePageLeave
   !endif
 
   Call ApplyInstallMode
-  Call WarnExistingInstalls
 FunctionEnd
 
 ; ---------------------------------------------------------------------------
@@ -648,6 +1203,15 @@ FunctionEnd
 ; ---------------------------------------------------------------------------
 Section "Arpeggio" SecMain
   SectionIn RO
+
+  ; Last check before writing files. This also covers the elevated relaunch
+  ; (which skips the Installation Type page) and an instance started meanwhile.
+  Call EnsureArpeggioClosed
+  ${If} $ArpeggioCheck != "0"
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
+
   SetOutPath "$INSTDIR"
   File "/oname=Arpeggio.exe" "${APP_EXE}"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -762,10 +1326,19 @@ Section "Arpeggio" SecMain
   FileWrite $0 "smprograms=$StartMenuDir$\r$\n"
   FileWrite $0 "language=$LANGUAGE$\r$\n"
   FileWrite $0 "other_scope=$OtherScopePresent$\r$\n"
+  FileWrite $0 "existing_user=$ExistingUser$\r$\n"
+  FileWrite $0 "existing_global=$ExistingGlobal$\r$\n"
+  FileWrite $0 "existing_mode=$ExistingMode$\r$\n"
+  FileWrite $0 "locked=$InstallLocked$\r$\n"
+  FileWrite $0 "existing_mode_user_recorded=$ExistingRecordedModeUser$\r$\n"
+  FileWrite $0 "existing_mode_global_recorded=$ExistingRecordedModeGlobal$\r$\n"
+  FileWrite $0 "ui_radios_enabled=$UiRadiosEnabled$\r$\n"
+  FileWrite $0 "ui_change_visible=$UiChangeVisible$\r$\n"
   FileWrite $0 "version=${APP_VERSION}$\r$\n"
   FileClose $0
   FileOpen $9 "${TEST_ROOT}\lang-probe-$LANGUAGE.txt" w
   FileWriteUTF16LE $9 "$LANGUAGE|$(InstallTypeTitle)|$(InstallTypeUser)|$(InstallTypeGlobal)|$(OptionsTitle)|$(OptionStartMenu)|$(OptionDesktop)|$(OptionAutoStart)|$(ElevationFailed)$\r$\n"
+  FileWriteUTF16LE $9 "$LANGUAGE|$(InstallTypeSubtitleLocked)|$(InstalledHere)|$(InstallTypeChange)|$(InstallTypeChangeConfirm)|$(InstallTypeChangeDone)|$(InstallTypeChangeFailed)|$(AppRunningPrompt)|$(AppRunningCloseFailed)$\r$\n"
   FileClose $9
   !endif
 SectionEnd
@@ -844,6 +1417,15 @@ Function un.onInit
   ${EndIf}
   !endif
 
+  ; Running-instance check before the uninstall UI. Place it after the
+  ; elevation attempt so an elevated uninstaller can close an elevated app.
+  ; Silent /S auto-closes without MessageBox; failure returns a non-zero code.
+  Call un.EnsureArpeggioClosed
+  ${If} $ArpeggioCheck != "0"
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
+
   ${If} $InstallMode == "global"
     SetShellVarContext all
   ${Else}
@@ -898,10 +1480,76 @@ Section "Uninstall"
     DeleteRegKey HKCU "${APP_KEY_USER}"
   ${EndIf}
 
+  ; Remove installed files. A scanner/indexer can briefly hold one of them
+  ; (observed: Delete of Uninstall.exe sometimes failed, leaving the folder and
+  ; making Change wait for a file that would never disappear). Retry for up to
+  ; 40 x 250 ms instead of leaving the folder behind.
+  StrCpy $R5 "0"
+  un_remove_files_retry:
+  ClearErrors
   Delete "$INSTDIR\Arpeggio.exe"
+  !ifdef TEST_MODE
+    ${If} ${Errors}
+      StrCpy $R7 "ERR"
+    ${Else}
+      StrCpy $R7 "ok"
+    ${EndIf}
+  !endif
+  ClearErrors
   Delete "$INSTDIR\Uninstall.exe"
+  !ifdef TEST_MODE
+    ${If} ${Errors}
+      StrCpy $R8 "ERR"
+    ${Else}
+      StrCpy $R8 "ok"
+    ${EndIf}
+  !endif
+  ClearErrors
   Delete "$INSTDIR\install-scope.txt"
+  !ifdef TEST_MODE
+    ${If} ${Errors}
+      StrCpy $R9 "ERR"
+    ${Else}
+      StrCpy $R9 "ok"
+    ${EndIf}
+  !endif
+  ClearErrors
   RMDir "$INSTDIR"
+  !ifdef TEST_MODE
+    ${If} ${Errors}
+      StrCpy $R6 "ERR"
+    ${Else}
+      StrCpy $R6 "ok"
+    ${EndIf}
+  !endif
+  ; Finished when none of the three files is left (the folder may still be
+  ; busy for a moment; RMDir is retried below).
+  IfFileExists "$INSTDIR\Arpeggio.exe" un_remove_files_again
+  IfFileExists "$INSTDIR\Uninstall.exe" un_remove_files_again
+  IfFileExists "$INSTDIR\install-scope.txt" un_remove_files_again
+  Goto un_remove_files_done
+  un_remove_files_again:
+  IntOp $R5 $R5 + 1
+  ${If} $R5 < "40"
+    Sleep 250
+    Goto un_remove_files_retry
+  ${EndIf}
+  un_remove_files_done:
+  ; One last try to drop the now-empty directory.
+  RMDir "$INSTDIR"
+
+  !ifdef TEST_MODE
+  FileOpen $9 "${TEST_ROOT}\uninstall-trace.txt" a
+  FileWrite $9 "$InstallMode attempt=$R5 arpeggio=$R7 uninstall=$R8 scope=$R9 rmdir=$R6"
+  IfFileExists "$INSTDIR\Arpeggio.exe" 0 +2
+    FileWrite $9 " left:Arpeggio.exe"
+  IfFileExists "$INSTDIR\Uninstall.exe" 0 +2
+    FileWrite $9 " left:Uninstall.exe"
+  IfFileExists "$INSTDIR\install-scope.txt" 0 +2
+    FileWrite $9 " left:install-scope.txt"
+  FileWrite $9 "$\r$\n"
+  FileClose $9
+  !endif
 
   !ifdef TEST_MODE
   FileOpen $0 "${TEST_ROOT}\last-uninstall.txt" w
