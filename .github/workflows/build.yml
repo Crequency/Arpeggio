@@ -52,7 +52,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Sync version from tag
-        if: startsWith(github.ref, 'refs/tags/v*')
+        if: startsWith(github.ref, 'refs/tags/v')
         shell: pwsh
         run: |
           $version = $env:GITHUB_REF.Substring(11)
@@ -112,4 +112,4 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = $env:GITHUB_REF.Substring(11)
-          gh release upload $tag "Arpeggio_$env:VERSION_windows_x64-portable.zip" "Arpeggio_$env:VERSION_windows_x64-setup.exe" --clobber
+          gh release upload $tag "Arpeggio_${env:VERSION}_windows_x64-portable.zip" "Arpeggio_${env:VERSION}_windows_x64-setup.exe" --clobber
