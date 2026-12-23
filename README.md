@@ -41,6 +41,20 @@ $env:ARPEGGIO_NO_AUTOHIDE = '1'
 & .\target\release\arpeggio.exe --selftest
 ```
 
+### Windows 安装包（NSIS）
+
+CI 在 tag `v*` 时把 `Arpeggio_<version>_windows_x64-setup.exe` 上传到 Release（本地构建见 [DEV.md](./DEV.md)）。安装器流程为：语言选择 → **Installation Type** → Welcome → **Additional options** → 安装目录 → 安装 → 完成。
+
+- **语言**：启动时（任何页面之前）弹出标准 MUI 语言选择对话框，支持简体中文 / English / 日本語 / 한국어 / Français / Deutsch / Español 七种；English 是回退语言。上次选择会被记住并在下次预选，对话框每次仍会显示。
+- **安装范围**：
+  - `User Installation`（默认）：只给当前用户安装，不需要也不会请求管理员权限；文件到 `%LOCALAPPDATA%\Programs\Arpeggio`，开始菜单/桌面快捷方式、卸载注册表（HKCU）与自启动都按当前用户处理。
+  - `Global Installation`：为所有用户安装。需要管理员批准，安装器会用 `runas` 以管理员身份重新打开自身；文件到 64 位系统优先的 `Program Files\Arpeggio`，开始菜单、卸载注册表（HKLM）按所有用户处理；卸载时也会再次请求管理员批准。
+  - 若检测到**另一个范围**已有安装，会在离开 Installation Type 页前询问是否继续（选“否”留回本页，可改选范围）；不会自动卸载另一范围的安装。检测到旧版 Go/Wails 安装（`C:\Program Files\Dynesshely\Arpeggio`，由其自己的卸载程序管理）也只会警告，不会自动移除，建议先在“设置 > 应用”中卸载它。
+- **附加选项**：`Create a Start menu shortcut` 默认**勾选**；`Create a desktop shortcut` 默认**不勾选**；`Start Arpeggio automatically when I sign in` 默认**不勾选**。取消勾选不会阻止安装。
+- **开机自启动**：沿用 App 的 `apply_auto_start`，两种范围统一写当前用户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 值 `Arpeggio`（带引号的 `Arpeggio.exe` 完整路径），不写 HKLM Run。App 启动时会按这个 Run 值是否精确等于当前 exe 的引号路径回填 `settings.autoStart`，所以安装器和设置页的开关状态一致。未勾选时安装器只删除仍指向本安装（或同范围上一次安装）的 Run 值。
+- **卸载**：按安装时写入 `$INSTDIR\install-scope.txt` 的范围清理本范围的程序文件、快捷方式、卸载注册表与仍指向本安装的 Run 值；保留 `%APPDATA%\Arpeggio` 用户数据。桌面快捷方式在另一个范围仍有安装时会保留。
+- **升级/重装**：同范围直接覆盖安装并沿用原安装目录；重装时取消勾选的快捷方式和自启动会被移除。
+
 ## 目录
 
 - `src/`：`app.rs` 状态与 Slint 绑定、`storage.rs` SQLite、`crypto.rs` AES-GCM + Windows 凭据、`clipboard.rs`、`hotkey.rs`、`platform.rs`、`highlight.rs`、`i18n.rs`、`diagnostics.rs`、`config.rs`。

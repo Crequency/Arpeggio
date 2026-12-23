@@ -91,9 +91,60 @@ Windows-only. CI builds a NSIS installer; no download/replace update; no macOS/L
 
 ## NSIS installer
 
+NSIS 3.x (tested with 3.13, Unicode makensis) is required. `MultiUser.nsh` is not used; elevation is handled explicitly (see below).
+
 ```powershell
 Set-Location installer
-makensis /DAPP_VERSION=0.1.2 arpeggio.nsi
+makensis /V3 /DAPP_VERSION=0.1.2 arpeggio.nsi
+# -> ..\Arpeggio_0.1.2_windows_x64-setup.exe
 ```
 
-Output: `..\Arpeggio_0.1.2_windows_x64-setup.exe`. `TEST_MODE` compiles without shortcuts/registry writes; `OUTFILE` overrides the output path.
+CI (`.github/workflows/build.yml`) runs the same `makensis /DAPP_VERSION=$env:VERSION arpeggio.nsi` from `installer/`, so the artifact name stays `Arpeggio_<version>_windows_x64-setup.exe`. `APP_VERSION` is the tag version (Cargo.toml / Cargo.lock); the script default is `0.1.2`. `OUTFILE` overrides the path. The non-test 0.1.2 build is 10,308,955 bytes (~9.83 MiB with the 22.7 MB release exe), 6 installer pages + 2 uninstall pages, 7 language tables.
+
+### Flow and localization
+
+1. `.onInit` shows the standard MUI language dialog (`MUI_LANGDLL_DISPLAY` with `MUI_LANGDLL_ALWAYSSHOW`) before any page. The LangDLL list is overridden once to show 简体中文, English, 日本語, 한국어, Français, Deutsch, Español in that order; all seven are inserted with `MUI_LANGUAGE`. `English` is inserted first: when no dialog is shown (silent install) NSIS matches the system language against the seven and falls back to the first inserted language (English) when the system language is not among them. The last choice is stored in `HKCU\Software\Arpeggio\Installer\Language` and used to preselect the dialog next time (MUI's `MUI_LANGDLL_SAVELANGUAGE` writes it on install). Because no language exists before the choice, the LangDLL dialog title/prompt itself stays MUI's default English ("Installer Language" / "Please select a language."); the list shows native language names.
+2. `Page custom` **Installation Type**: `User Installation` (default) or `Global Installation`.
+3. **Welcome** (skipped only in the elevated relaunch), **Additional options** (three checkboxes: Start menu default ON, desktop default OFF, auto-start default OFF), Directory, InstFiles, Finish. Uninstaller: confirm, instfiles.
+4. Optional-section state lives in `$OptStartMenu` / `$OptDesktop` / `$OptAutoStart`; defaults are set in `.onInit` before the dialog, the options page only writes the checkbox state back on leave. The main section is `SectionIn RO`, so unticking options can never cancel the install.
+
+All custom UI strings are `LangString` definitions: 20 names × 7 languages = 140 lines (InstallType*, OtherScope*, Legacy*, Options*, Option*, ElevationFailed*). Built-in page/button text comes from NSIS's own translated language files (`MUI_LANGUAGE`). Add a string in one language → add all seven; English must always exist. A quick sanity check:
+
+```js
+// paste into a JS REPL with the .nsi text in t
+const ids = new Map();
+for (const m of t.matchAll(/^LangString\s+(\S+)\s+\$\{LANG_(\w+)\}/gm)) (ids.get(m[1]) ?? ids.set(m[1], new Set()).get(m[1])).add(m[2]);
+for (const [id, langs] of ids) if (langs.size !== 7) console.log('incomplete', id, [...langs]);
+```
+
+### Scope, elevation, registry
+
+- `RequestExecutionLevel user` — the installer never auto-elevates. On leaving Installation Type, `Global Installation` checks `shell32::IsUserAnAdmin`; if not elevated it runs `ExecShell "runas" "$EXEPATH" "/arpeggio-elevated=1 /arpeggio-lang=$LANGUAGE"` and `Quit`. The elevated instance parses those switches, skips the language dialog and the type page (`$RelaunchFromUser`), keeps `$InstallMode=global`, skips **Welcome** via `MUI_PAGE_CUSTOMFUNCTION_PRE`, and continues at the options page. `ExecShell` errors (e.g. UAC cancelled) show `$(ElevationFailed)` and `Abort` on the page leave so the installer stays open. User installs never relaunch. If the process is already elevated, Global simply continues.
+- Defaults: User `$LOCALAPPDATA\Programs\Arpeggio`; Global `$PROGRAMFILES64\Arpeggio` on x64 (`${RunningX64}`) else `$PROGRAMFILES\Arpeggio`. Same-scope upgrades read the previous `InstallLocation` from that scope's uninstall key and reuse it.
+- `$INSTDIR\install-scope.txt` contains `user` or `global`. The uninstaller reads it in `un.onInit` to pick `SetShellVarContext current|all`, the registry root and shortcuts. Fallback if missing: `HKLM ...\Uninstall\Arpeggio\InstallLocation == $INSTDIR` → global, else user.
+- Registry (64-bit view via `SetRegView 64` on x64): User → `HKCU\Software\Arpeggio` (InstallDir, InstallMode) and `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Arpeggio` (DisplayName, DisplayVersion, Publisher, InstallLocation, DisplayIcon, UninstallString, QuietUninstallString, InstallMode, NoModify, NoRepair). Global → the same values under `HKLM\Software\Arpeggio` and `HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\Arpeggio`.
+- Shortcuts: User → current-user `$SMPROGRAMS\Arpeggio\{Arpeggio,Uninstall Arpeggio}.lnk` and `$DESKTOP\Arpeggio.lnk`; Global → the all-users equivalents. Unchecked options delete only this scope's shortcuts (desktop deletion is skipped while the other scope still has an installation, because the desktop is shared).
+- Uninstaller elevation: the uninstaller inherits `RequestExecutionLevel user`. For Global, `un.onInit` reads the scope and, when not elevated, runs `ExecShell "runas" "$INSTDIR\Uninstall.exe" "/arpeggio-elevated=1"` (plus ` /S` when started with `/S`) then `Quit`; a process that already has `/arpeggio-elevated=1` but is still not elevated shows `$(ElevationFailedUninstall)` and quits instead of looping. User uninstall needs no rights.
+- Other-scope warning: leaving Installation Type checks the other scope's uninstall key. If present it shows a localized Yes/No message: No → `Abort` (stay on the page, change scope); Yes → continue. The other installation is never uninstalled automatically. A legacy Go/Wails install (`HKLM\...\Uninstall\DynesshelyArpeggio`, fallback WOW6432Node/HKCU, fallback `$PROGRAMFILES64\Dynesshely\Arpeggio\Arpeggio.exe`) gets a warning only. Upgrading from the previous NSIS script may leave a shortcut file at `$SMPROGRAMS\Arpeggio.lnk`; the install section deletes that file before creating our `Arpeggio\` folder.
+
+### Startup entry (shared with the app)
+
+- The app's `apply_auto_start` writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `Arpeggio` = `"<current exe>"`; `settings.autoStart` defaults to false.
+- Since this change the app also reads that value back at startup (`app.rs::auto_start_state_for_current_exe`): it updates `settings.auto_start` only when `RegGetValueW` succeeds or returns `ERROR_FILE_NOT_FOUND` (i.e. a definite yes/no) and the quoted path matches the current exe case-insensitively (ASCII); other registry errors leave the old settings untouched and do not save.
+- Installer: ticked → `WriteRegStr HKCU ...Run "Arpeggio" '"$INSTDIR\Arpeggio.exe"'` — the same quoted form, in **both** scopes. Unticked → remove only when the current value equals the quoted current exe, or (same-scope upgrade that moved the directory) the quoted exe under the previous `InstallLocation`. Never touches a value pointing at another installation. Uninstall removes the value only when it equals `"$INSTDIR\Arpeggio.exe"`.
+- Global deliberately writes HKCU Run, not HKLM: the app's own toggle only handles HKCU, and `InstallMode` Global autostart then means the Windows account that approved/ran the installer (with normal same-account UAC consent this is the installing user). HKLM Run would require app-side elevation-aware writing and would strand an entry the app cannot remove. This is the documented, minimal compatible choice.
+
+### Testing in isolation (no real install)
+
+`TEST_MODE` is compile-time only. It maps registry writes to `HKCU\Software\ArpeggioInstallerTest\{User,Global}\...` (`Shared\Run`, `Shared\InstallerLanguage`), `$INSTDIR` to `<TEST_ROOT>\user\Programs\Arpeggio` or `<TEST_ROOT>\global\Program Files\Arpeggio`, shortcuts to `<TEST_ROOT>\<mode>\Desktop` / `Start Menu\Programs` through `$DesktopDir` / `$StartMenuDir` (the builtin `$DESKTOP`/`$SMPROGRAMS` are read-only, hence the variables), disables the elevation relaunch and legacy detection, and enables silent switches `/mode=user|global`, `/startmenu=0|1`, `/desktop=0|1`, `/autostart=0|1` (plus `/lang=<LCID>`). It also writes evidence files into TEST_ROOT: `last-install.txt`, `last-uninstall.txt`, and `lang-probe-<LCID>.txt` (UTF-16LE via `FileWriteUTF16LE`; plain `FileWrite` uses the ANSI code page and cannot round-trip Korean/Japanese here).
+
+```powershell
+$meta = 'D:\Projects\.meta\crequency\arpeggio\installer-flow'
+Set-Location installer
+makensis /V3 /DAPP_VERSION=0.1.2 /DTEST_MODE=1 /DOUTFILE="$meta\Arpeggio_0.1.2_test-setup.exe" arpeggio.nsi
+& "$meta\test-installer.ps1"   # 145 checks, exit 0 = all passed
+```
+
+The harness only touches `TEST_ROOT` and `HKCU\Software\ArpeggioInstallerTest`; it never runs the non-test installer or the legacy uninstaller. It covers the three default flags, all options on, upgrade to defaults (removes previous desktop shortcut and Run value), Start menu off, Global (test) registry/shortcuts, dual-scope install/uninstall ordering, all seven languages resolving their LangStrings at runtime, uninstall cleanup, and asserts the real Arpeggio keys plus legacy files/shortcut were untouched. Clean up test state afterwards with `Remove-Item -Recurse 'HKCU:\Software\ArpeggioInstallerTest'` and deleting `TEST_ROOT\sandbox`. `TEST_MODE` builds warn that `CheckAdmin`/`un.CheckAdmin` are unreferenced (expected). The normal build compiles without warnings.
+
+Not covered by automated tests (manual acceptance; this repo does not simulate mouse/keyboard input): visually inspecting the language dialog order/preselect, page layout for all 7 languages, checkbox defaults with a human click, UAC consent and cancel paths for Global install/uninstall, and the real Start menu/desktop/auto-start results on a real account. The real installer was not run against the existing legacy installation.

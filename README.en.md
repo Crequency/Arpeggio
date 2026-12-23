@@ -36,6 +36,20 @@ $env:ARPEGGIO_NO_AUTOHIDE = '1'
 
 Self-test: `& .\target\release\arpeggio.exe --selftest` (decrypts the first 200 items in the configured data directory).
 
+### Windows installer (NSIS)
+
+On `v*` tags CI uploads `Arpeggio_<version>_windows_x64-setup.exe` to the Release (see [DEV.md](./DEV.md) for local builds). The installer flow is: language selection → **Installation Type** → Welcome → **Additional options** → install directory → install → finish.
+
+- **Languages**: before any page, the standard MUI language dialog offers 简体中文 / English / 日本語 / 한국어 / Français / Deutsch / Español; English is the fallback. The last choice is remembered and preselected next time, and the dialog is still shown every time.
+- **Installation scope**:
+  - `User Installation` (default): current user only, no administrator rights and no elevation prompt; files go to `%LOCALAPPDATA%\Programs\Arpeggio`, and shortcuts, the uninstall registry key (HKCU) and auto-start all use the current-user scope.
+  - `Global Installation`: all users. Requires administrator approval, so the installer relaunches itself elevated via `runas`; files go to `Program Files\Arpeggio` (64-bit `Program Files` when available); the Start menu and uninstall registry key (HKLM) use the all-users scope. Uninstalling also asks for elevation again.
+  - If Arpeggio is already installed in the **other scope**, leaving the Installation Type page asks whether to continue (“No” stays on the page so the scope can be changed); the other installation is never removed automatically. A legacy Go/Wails installation (`C:\Program Files\Dynesshely\Arpeggio`, managed by its own uninstaller) is only reported with a warning; uninstall it from Settings > Apps first.
+- **Additional options**: `Create a Start menu shortcut` is **checked** by default; `Create a desktop shortcut` is **unchecked** by default; `Start Arpeggio automatically when I sign in` is **unchecked** by default. Unticking an option never cancels the installation.
+- **Auto-start**: aligned with the app’s `apply_auto_start`. Both scopes use the current user’s `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `Arpeggio` (the quoted full path of `Arpeggio.exe`); no HKLM Run value is written. At startup the app reads this value back and syncs `settings.autoStart` when the value exactly matches the quoted current-exe path, so the installer and the app’s settings toggle agree. When unchecked, the installer only removes a Run value that still points at this installation (or the previous installation of the same scope).
+- **Uninstall**: uses the scope recorded in `$INSTDIR\install-scope.txt` to remove that scope’s files, shortcuts, uninstall registry key and a Run value still pointing at this installation. `%APPDATA%\Arpeggio` user data is kept. The desktop shortcut is kept while the other scope still has an installation.
+- **Upgrade/reinstall**: same-scope installs overwrite in place and keep the previous directory; unticked shortcuts/auto-start are removed on reinstall.
+
 ## Layout
 
 - `src/`: `app.rs` state/Slint bridge, `storage.rs` SQLite, `crypto.rs` AES-GCM + Windows credential, `clipboard.rs`, `hotkey.rs`, `platform.rs`, `highlight.rs`, `i18n.rs`, `diagnostics.rs`, `config.rs`.

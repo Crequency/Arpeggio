@@ -113,6 +113,64 @@ fn apply_auto_start(enabled: bool) {
     }
 }
 
+/// HKCU Run 的 "Arpeggio" 值是否恰好是当前 exe 的引号路径（安装器与
+/// apply_auto_start 写入的格式）。比较忽略 ASCII 大小写，格式其余部分必须一致。
+fn auto_start_command_matches(command: &str, exe: &std::path::Path) -> bool {
+    command.eq_ignore_ascii_case(&format!("\"{}\"", exe.display()))
+}
+
+/// 回读 HKCU\...\Run 的 "Arpeggio" 值，判断当前 exe 是否已注册开机自启动。
+/// 返回 None 表示无法明确判定（注册表读取失败等），调用方不应改动设置；
+/// 值不存在或指向另一个 exe 时返回 Some(false)。
+fn auto_start_state_for_current_exe() -> Option<bool> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+    const ERROR_FILE_NOT_FOUND: u32 = 2;
+    let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Run\0"
+        .encode_utf16()
+        .collect();
+    let value_name: Vec<u16> = "Arpeggio\0".encode_utf16().collect();
+    let mut ty: u32 = 0;
+    let mut size: u32 = 0;
+    let err = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            value_name.as_ptr(),
+            RRF_RT_REG_SZ,
+            &mut ty,
+            std::ptr::null_mut(),
+            &mut size,
+        )
+    };
+    if err == ERROR_FILE_NOT_FOUND {
+        return Some(false);
+    }
+    if err != 0 || size == 0 {
+        return None;
+    }
+    // REG_SZ 的大小包含结尾的 UTF-16 NUL。
+    let mut buf = vec![0u16; (size as usize + 1) / 2];
+    let mut size2 = size;
+    let err = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            value_name.as_ptr(),
+            RRF_RT_REG_SZ,
+            &mut ty,
+            buf.as_mut_ptr() as *mut core::ffi::c_void,
+            &mut size2,
+        )
+    };
+    if err != 0 {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let command = String::from_utf16_lossy(&buf[..len]);
+    let exe = std::env::current_exe().ok()?;
+    Some(auto_start_command_matches(&command, &exe))
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct EmojiEntry {
     ch: String,
@@ -3996,7 +4054,20 @@ pub fn run() -> anyhow::Result<()> {
     if dev_mode() {
         crate::logging::info("dev_mode=on (no hotkey hook, window always visible, topmost)");
     }
-    let settings = Settings::load(&paths.settings);
+    let mut settings = Settings::load(&paths.settings);
+    // 安装器把开机自启动写成与设置页相同的 HKCU Run 值（也是安装器在
+    // Global 范围下的唯一自启动实现）。启动时按该值的实际状态回填
+    // settings.auto_start，否则安装器勾选自启动后设置页仍会显示关闭。
+    // 只在能明确判定时更新；回读失败时保留旧设置不动。
+    if let Some(actual) = auto_start_state_for_current_exe() {
+        if settings.auto_start != actual {
+            settings.auto_start = actual;
+            if let Err(e) = settings.save(&paths.settings) {
+                crate::logging::error(&format!("save auto_start sync: {e}"));
+                eprintln!("save auto_start sync: {e}");
+            }
+        }
+    }
     let key = load_or_create_key(&paths.key)?;
     let cipher = Cipher::new(&key)?;
     let repo = Repo::open(&paths.db, &paths.images, cipher)?;
@@ -5058,6 +5129,32 @@ mod tests {
         THUMB_BUDGET_BYTES, THUMB_CACHE, UI_FLAGS, WHEEL_SMOOTH_MAX_DT,
     };
     use std::collections::{HashMap, HashSet};
+
+    /// 自启动值必须严格是当前 exe 的完整引号路径，不能把未加引号或指向旧路径的值当成自己。
+    #[test]
+    fn auto_start_command_matches_only_quoted_current_exe() {
+        let exe = std::path::Path::new("C:\\Program Files\\Arpeggio\\Arpeggio.exe");
+        assert!(super::auto_start_command_matches(
+            "\"C:\\Program Files\\Arpeggio\\Arpeggio.exe\"",
+            exe
+        ));
+        assert!(super::auto_start_command_matches(
+            "\"c:\\program files\\arpeggio\\ARPEGGIO.EXE\"",
+            exe
+        ));
+        assert!(!super::auto_start_command_matches(
+            "C:\\Program Files\\Arpeggio\\Arpeggio.exe",
+            exe
+        ));
+        assert!(!super::auto_start_command_matches(
+            "\"C:\\Program Files\\Arpeggio\\Arpeggio.exe\" --silent",
+            exe
+        ));
+        assert!(!super::auto_start_command_matches(
+            "\"C:\\Old\\Arpeggio.exe\"",
+            exe
+        ));
+    }
 
     fn test_view(id: i32, multi: bool, favorite: bool) -> ItemView {
         ItemView {
