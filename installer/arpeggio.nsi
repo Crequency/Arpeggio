@@ -119,6 +119,9 @@ Page custom OptionsPageShow OptionsPageLeave
 
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
+; MUI checks the Run checkbox by default; only define MUI_FINISHPAGE_RUN_NOTCHECKED
+; to opt out. The app itself is located at $INSTDIR for either installation scope.
+!define MUI_FINISHPAGE_RUN "$INSTDIR\Arpeggio.exe"
 !insertmacro MUI_PAGE_FINISH
 
 !insertmacro MUI_UNPAGE_CONFIRM
