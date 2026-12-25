@@ -8,6 +8,7 @@ mod diagnostics;
 mod gpu;
 mod highlight;
 mod hotkey;
+mod hover_trail;
 mod i18n;
 mod logging;
 mod perf;

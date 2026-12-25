@@ -329,6 +329,18 @@ fn sanitize_exstyle(bits: isize) -> isize {
     bits & !CUSTOM_WINDOW_EXSTYLE_MASK
 }
 
+/// 进入 Mica client-only 模式后，主窗口 STYLE 中必须清除的位。
+/// 系统只会在带 WS_CAPTION 的窗口上绘制 DWM caption buttons；其余三位与
+/// WS_CAPTION 一起构成原生标题栏/系统菜单的状态，保持既有 captionless 约定。
+const CUSTOM_WINDOW_STYLE_MASK: isize =
+    (WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX) as isize;
+
+/// 清掉 caption 家族样式位，保留 WS_THICKFRAME / WS_VISIBLE / WS_CLIPCHILDREN 等
+/// winit 仍需要的位。纯逻辑，单测覆盖。
+fn sanitize_window_style(bits: isize) -> isize {
+    bits & !CUSTOM_WINDOW_STYLE_MASK
+}
+
 /// 隐藏 owner 窗口句柄；进程生命周期内只创建一次，0 表示还没创建或创建失败。
 static OWNER_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 /// 已安装样式守卫子类的窗口句柄；0 表示还没装（或安装失败）。
@@ -413,6 +425,12 @@ pub fn configure_custom_window(hwnd: isize) {
                 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020, // NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED
             );
         }
+        // show() 时 winit 会用它的 WindowFlags 重写整个 STYLE（含 WS_CAPTION）。
+        // 样式守卫通常已经在 WM_STYLECHANGING 里拦住；这里在 show 之后再兜底清一次，
+        // 这样即使子类安装失败或 STYLE 在守卫之前被写入，也不会留下原生 caption buttons。
+        if MICA_FRAME_CLIENT_ONLY.load(std::sync::atomic::Ordering::Relaxed) {
+            set_mica_captionless(h);
+        }
     }
 }
 
@@ -443,6 +461,9 @@ pub fn on_activation(f: impl Fn(bool) + 'static) {
 
 /// 在 WM_STYLECHANGING 里抹掉 tool window / app window 位：winit 每次
 /// show/hide 重写 EXSTYLE 时都会带 WS_EX_APPWINDOW，这里保证它写不进去。
+/// 进入 Mica client-only 后还必须同步拦住 STYLE：winit 在 show/hide、DPI 变化、
+/// 最大化/还原等 WindowFlags 变化时会用 SetWindowLong(GWL_STYLE) 重算整套 STYLE，
+/// 每次都会带回 WS_CAPTION，而 DWM 随后又会在扩展 frame 的右上角画系统按钮。
 unsafe extern "system" fn style_guard_subclass(
     hwnd: HWND,
     umsg: u32,
@@ -485,10 +506,16 @@ unsafe extern "system" fn style_guard_subclass(
             );
         }
     }
-    if umsg == WM_STYLECHANGING_MSG && wparam as i32 == GWL_EXSTYLE {
+    if umsg == WM_STYLECHANGING_MSG {
         let ss = lparam as *mut STYLESTRUCT;
         if !ss.is_null() {
-            (*ss).styleNew = sanitize_exstyle((*ss).styleNew as isize) as u32;
+            if wparam as i32 == GWL_EXSTYLE {
+                (*ss).styleNew = sanitize_exstyle((*ss).styleNew as isize) as u32;
+            } else if wparam as i32 == GWL_STYLE
+                && MICA_FRAME_CLIENT_ONLY.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                (*ss).styleNew = sanitize_window_style((*ss).styleNew as isize) as u32;
+            }
         }
     }
     windows_sys::Win32::UI::Shell::DefSubclassProc(hwnd, umsg, wparam, lparam)
@@ -761,9 +788,9 @@ fn refresh_window_frame(hwnd: HWND) {
 fn set_mica_captionless(hwnd: HWND) {
     unsafe {
         let cur = GetWindowLongPtrW(hwnd, GWL_STYLE) as isize;
-        let bits = (WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX) as isize;
-        if cur & WS_CAPTION as isize != 0 {
-            SetWindowLongPtrW(hwnd, GWL_STYLE, cur & !bits);
+        let sanitized = sanitize_window_style(cur);
+        if sanitized != cur {
+            SetWindowLongPtrW(hwnd, GWL_STYLE, sanitized);
         }
     }
 }
@@ -924,7 +951,156 @@ unsafe extern "system" fn wheel_subclass(
             }
         }
     }
+    // Pointer samples no longer come from this subclass: they are collected in
+    // Slint's official winit window-event hook (on_winit_window_event) before
+    // Slint buffers CursorMoved. Keep only the abort conditions that must stay
+    // synchronous with the window message itself.
+    match umsg {
+        WM_SIZE_MSG if wparam == SIZE_MINIMIZED_ARG => {
+            pointer_abort_and_wake();
+        }
+        WM_SHOWWINDOW_MSG if wparam == 0 => {
+            pointer_abort_and_wake();
+        }
+        _ => {}
+    }
     windows_sys::Win32::UI::Shell::DefSubclassProc(hwnd, umsg, wparam, lparam)
+}
+
+// ────────────────── raw pointer trace (FilterTab echo) ──────────────────
+//
+// The official winit event filter is the place that sees moves before Slint
+// buffers/coalesces them. Keep this module-level queue deliberately small and dumb: the
+// filter (UI thread) only records (GetMessageTime ms, client physical px, py).
+// The app pumps the queue on the UI thread and turns geometry + timestamps
+// into tab levels (see hover_trail.rs / app.rs).
+
+const WM_SIZE_MSG: u32 = 0x0005;
+const WM_SHOWWINDOW_MSG: u32 = 0x0018;
+const SIZE_MINIMIZED_ARG: usize = 1;
+const POINTER_RING_CAP: usize = 512;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PointerSample {
+    pub t_ms: u32,
+    pub x: i32,
+    pub y: i32,
+}
+
+/// Convert a winit `CursorMoved` physical-pixel position to a raw pointer
+/// sample. Winit 0.30 reports physical client pixels, the same unit as the old
+/// WM_MOUSEMOVE lParam path; Slint divides by scale when hit-testing logical rects.
+pub fn pointer_sample_from_winit_position(x: f64, y: f64, t_ms: u32) -> PointerSample {
+    let round = |v: f64| if v.is_finite() { v.round() as i32 } else { 0 };
+    PointerSample {
+        t_ms,
+        x: round(x),
+        y: round(y),
+    }
+}
+
+/// Official winit-pointer-trace sink. Registered through Slint's
+/// `WinitWindowAccessor::on_winit_window_event`, which runs before Slint's
+/// `buffer_mouse_move` coalescing. Always return Propagate from the filter.
+pub fn pointer_trace_winit_event(event: &slint::winit_030::winit::event::WindowEvent) {
+    use slint::winit_030::winit::event::WindowEvent;
+    match event {
+        WindowEvent::CursorMoved { position, .. } => {
+            let t_ms =
+                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetMessageTime() as u32 };
+            let sample = pointer_sample_from_winit_position(position.x, position.y, t_ms);
+            POINTER_INSIDE.with(|c| c.set(true));
+            POINTER_RING.with(|ring| {
+                let mut q = ring.borrow_mut();
+                if q.len() >= POINTER_RING_CAP {
+                    q.pop_front();
+                }
+                q.push_back(sample);
+            });
+            pointer_wake_once();
+        }
+        WindowEvent::CursorEntered { .. } => {
+            POINTER_INSIDE.with(|c| c.set(true));
+        }
+        WindowEvent::CursorLeft { .. } => {
+            POINTER_INSIDE.with(|c| c.set(false));
+            pointer_wake_once();
+        }
+        WindowEvent::Occluded(true) => pointer_abort_and_wake(),
+        WindowEvent::Resized(size) if size.width == 0 || size.height == 0 => {
+            pointer_abort_and_wake()
+        }
+        _ => {}
+    }
+}
+
+thread_local! {
+    static POINTER_RING: std::cell::RefCell<std::collections::VecDeque<PointerSample>> =
+        std::cell::RefCell::new(std::collections::VecDeque::new());
+    static POINTER_INSIDE: std::cell::Cell<bool> = std::cell::Cell::new(false);
+    static POINTER_WAKE: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+        std::cell::RefCell::new(None);
+    static POINTER_WAKE_PENDING: std::cell::Cell<bool> = std::cell::Cell::new(false);
+    static POINTER_ABORT: std::cell::Cell<bool> = std::cell::Cell::new(false);
+}
+
+/// Installed by app.rs (same UI thread). The winit event filter only invokes it
+/// to post one event-loop wake; never call Slint APIs from the event filter.
+pub fn set_pointer_trace_wake(wake: Box<dyn Fn()>) {
+    POINTER_WAKE.with(|cell| *cell.borrow_mut() = Some(wake));
+}
+
+/// Called after an echo cancellation / window hide / layout change: old raw
+/// samples must never replay. The next winit CursorMoved re-arms inside state.
+pub fn reset_pointer_trace() {
+    POINTER_RING.with(|ring| ring.borrow_mut().clear());
+    POINTER_INSIDE.with(|c| c.set(false));
+    POINTER_WAKE_PENDING.with(|c| c.set(false));
+    POINTER_ABORT.with(|c| c.set(false));
+}
+
+/// Drain all pending raw samples. Clears the wake-pending latch first so a
+/// message arriving right after can schedule the next wake. Returns whether
+/// any samples were taken.
+pub fn take_pointer_samples(out: &mut Vec<PointerSample>) -> bool {
+    POINTER_WAKE_PENDING.with(|c| c.set(false));
+    POINTER_RING.with(|ring| {
+        let mut q = ring.borrow_mut();
+        let had = !q.is_empty();
+        out.extend(q.drain(..));
+        had
+    })
+}
+
+pub fn pointer_inside_window() -> bool {
+    POINTER_INSIDE.with(|c| c.get())
+}
+
+/// One-shot flag raised on minimize / hide (handled as immediate cancel).
+pub fn take_pointer_abort() -> bool {
+    POINTER_ABORT.with(|c| c.replace(false))
+}
+
+/// Current tick in the same millisecond epoch as GetMessageTime.
+pub fn pointer_clock_ms() -> u32 {
+    unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount() }
+}
+
+fn pointer_wake_once() {
+    if !POINTER_WAKE_PENDING.with(|c| c.replace(true)) {
+        POINTER_WAKE.with(|cell| {
+            if let Some(wake) = cell.borrow().as_ref() {
+                wake();
+            }
+        });
+    }
+}
+
+fn pointer_abort_and_wake() {
+    POINTER_ABORT.with(|c| c.set(true));
+    POINTER_INSIDE.with(|c| c.set(false));
+    POINTER_RING.with(|ring| ring.borrow_mut().clear());
+    pointer_wake_once();
 }
 
 fn client_size_of(hwnd: HWND) -> (i32, i32) {
@@ -954,6 +1130,15 @@ fn wheel_in_client(hwnd: HWND, lparam: isize) -> (i32, i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pointer_sample_from_winit_position_rounds_to_physical_pixels_and_keeps_time() {
+        let s = pointer_sample_from_winit_position(1039.0, 1040.0, 0xDEAD_BEEF);
+        assert_eq!((s.x, s.y), (1039, 1040));
+        assert_eq!(s.t_ms, 0xDEAD_BEEF);
+        let n = pointer_sample_from_winit_position(-5.4, -7.6, 42);
+        assert_eq!((n.x, n.y), (-5, -8));
+    }
 
     #[test]
     fn wheel_position_preserves_negative_monitor_coordinates() {
@@ -990,6 +1175,26 @@ mod tests {
     }
 
     #[test]
+    fn sanitize_window_style_strips_caption_family_bits_only() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_THICKFRAME,
+        };
+        let other = (WS_POPUP | WS_THICKFRAME | WS_CLIPSIBLINGS | WS_CLIPCHILDREN) as isize;
+        let dirty = other | CUSTOM_WINDOW_STYLE_MASK;
+        assert_eq!(sanitize_window_style(dirty), other);
+        assert_eq!(sanitize_window_style(other), other);
+        assert_eq!(sanitize_window_style(0), 0);
+        let once = sanitize_window_style(dirty);
+        assert_eq!(sanitize_window_style(once), once);
+        assert_eq!(
+            CUSTOM_WINDOW_STYLE_MASK,
+            (WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX) as isize
+        );
+        // WS_THICKFRAME 不在掩码里：是否可缩放仍由 winit 的 resizable 状态决定。
+        assert_eq!(sanitize_window_style(other), other);
+    }
+
+    #[test]
     fn sanitize_exstyle_strips_tool_and_app_window_bits() {
         use windows_sys::Win32::UI::WindowsAndMessaging::{WS_EX_TOPMOST, WS_EX_WINDOWEDGE};
         let other = (WS_EX_TOPMOST | WS_EX_WINDOWEDGE) as isize;
@@ -1009,6 +1214,7 @@ mod tests {
     /// 又挂在隐藏 owner 上；winit 式的 EXSTYLE 重写会被样式守卫拦掉。
     #[test]
     fn configure_custom_window_clears_exstyle_and_sets_stable_owner() {
+        use std::sync::atomic::Ordering;
         let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
         let title: Vec<u16> = "ArpeggioStyleTest\0".encode_utf16().collect();
         let hinstance = unsafe { GetModuleHandleW(std::ptr::null()) };
@@ -1053,6 +1259,35 @@ mod tests {
                 0,
                 "WM_STYLECHANGING 守卫应阻止 winit 写回 APPWINDOW/TOOLWINDOW"
             );
+
+            // 进入 Mica client-only 后，winit 的 show/hide/DPI/最大化重写 STYLE
+            // 会再次带进 WS_CAPTION；守卫必须在提交前清掉这些 caption 位。
+            let before_style = GetWindowLongPtrW(hwnd, GWL_STYLE) as isize;
+            let mica_was = MICA_FRAME_CLIENT_ONLY.swap(true, Ordering::SeqCst);
+            let dirty_style = before_style | CUSTOM_WINDOW_STYLE_MASK;
+            SetWindowLongPtrW(hwnd, GWL_STYLE, dirty_style);
+            let guarded_style = GetWindowLongPtrW(hwnd, GWL_STYLE) as isize;
+            MICA_FRAME_CLIENT_ONLY.store(mica_was, Ordering::SeqCst);
+            assert_eq!(
+                guarded_style,
+                sanitize_window_style(dirty_style),
+                "WM_STYLECHANGING 守卫应阻止 winit 再写回 WS_CAPTION 等 caption 位"
+            );
+
+            // show 之后的 configure 兜底：即使 STYLE 已被写脏（例如子类安装失败），
+            // 也会在 Mica 模式下重新清干净。
+            MICA_FRAME_CLIENT_ONLY.store(false, Ordering::SeqCst);
+            SetWindowLongPtrW(hwnd, GWL_STYLE, dirty_style);
+            let dirty_now = GetWindowLongPtrW(hwnd, GWL_STYLE) as isize;
+            assert_eq!(
+                dirty_now & CUSTOM_WINDOW_STYLE_MASK,
+                CUSTOM_WINDOW_STYLE_MASK
+            );
+            MICA_FRAME_CLIENT_ONLY.store(true, Ordering::SeqCst);
+            configure_custom_window(h);
+            let after_configure = GetWindowLongPtrW(hwnd, GWL_STYLE) as isize;
+            MICA_FRAME_CLIENT_ONLY.store(mica_was, Ordering::SeqCst);
+            assert_eq!(after_configure, sanitize_window_style(dirty_now));
 
             // 幂等：再次 configure 复用同一个 owner。
             configure_custom_window(h);

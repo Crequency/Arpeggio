@@ -5,11 +5,14 @@ use crate::highlight;
 use crate::hotkey::{parse_hotkey, spawn_hotkeys, HotkeyService, HotkeySpec};
 use crate::platform;
 use crate::storage::{meta_parts_lang, ClipItem, ListQuery, ListResult, Repo};
-use crate::{AppTray, AppWindow, EmojiRow, ItemGroupView, ItemView, Palette, SelectionBox};
+use crate::{
+    AppTray, AppWindow, EmojiRow, HoverEcho, ItemGroupView, ItemView, Palette, SelectionBox,
+};
 use serde::Deserialize;
 use slint::{ComponentHandle, Image, Model, ModelRc, ModelTracker, SharedString, VecModel, Weak};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -1605,6 +1608,21 @@ fn install_smooth_wheel(ui: &AppWindow) {
     );
 }
 
+/// Install the official winit window-event filter after AppWindow was created
+/// and before its first show. Slint invokes it before its own buffer_mouse_move
+/// coalescing, so CursorMoved arrives here once per winit event. EventResult::Propagate
+/// is essential: the hook only observes, Slint must still receive the event.
+fn install_winit_pointer_trace(ui: &AppWindow) {
+    use slint::winit_030::{EventResult, WinitWindowAccessor};
+    platform::set_pointer_trace_wake(Box::new(|| {
+        let _ = slint::invoke_from_event_loop(hover_trail_pump);
+    }));
+    ui.window().on_winit_window_event(|_window, event| {
+        platform::pointer_trace_winit_event(event);
+        EventResult::Propagate
+    });
+}
+
 /// 事件循环里消费滚轮增量：并入 target，并按需启动动画。
 fn pump_wheel_scroll() {
     let _span = crate::perf::span("wheel");
@@ -1922,6 +1940,8 @@ fn thumbs_enabled() -> bool {
 
 fn render_items(ui: &AppWindow, st: &Arc<Mutex<State>>) -> f32 {
     let _span = crate::perf::span("layout");
+    // Any list rebuild invalidates in-flight hover echoes (stale targets).
+    hover_trail_cancel(ui);
     let (lang, enter_anim, items_for_views, multi, total, selected) = {
         let mut s = st.lock().unwrap();
         (
@@ -2006,6 +2026,12 @@ fn render_items(ui: &AppWindow, st: &Arc<Mutex<State>>) -> f32 {
     schedule_visible_thumbs(st);
     ui.set_loading(false);
     LAYOUT_LANG.with(|cell| *cell.borrow_mut() = Some(lang));
+    // List membership/layout may have changed: rebuild target geometry before
+    // the next pointer batch. This also cancels any stale trail. Slint creates
+    // the new repeater children/layout on the next event-loop turn, so re-sync
+    // once more after that turn to pick up their EchoOverlay reports.
+    hover_trail_sync_geometry(ui);
+    hover_trail_schedule_geometry_sync(ui);
     gy
 }
 
@@ -2015,6 +2041,7 @@ fn render_items(ui: &AppWindow, st: &Arc<Mutex<State>>) -> f32 {
 /// 前缀边界/缩略图占位对不上等），调用方必须回退 render_items。
 fn append_items_incremental(ui: &AppWindow, st: &Arc<Mutex<State>>, old_len: usize) -> Option<f32> {
     let _span = crate::perf::span("append");
+    hover_trail_cancel(ui);
     let (lang, multi, multi_set, total, selected, plan, suffix_items) = {
         let s = st.lock().unwrap();
         // 首帧入场动画的 stagger 只按整表渲染建立；分页时若尚未消费就回退全量。
@@ -2089,6 +2116,8 @@ fn append_items_incremental(ui: &AppWindow, st: &Arc<Mutex<State>>, old_len: usi
     let _ = apply_virtual_window(ui, window_touches_suffix);
     schedule_visible_thumbs(st);
     ui.set_loading(false);
+    hover_trail_sync_geometry(ui);
+    hover_trail_schedule_geometry_sync(ui);
     Some(content_height)
 }
 
@@ -2674,6 +2703,7 @@ fn dismiss_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
 }
 
 fn hide_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
+    hover_trail_cancel(ui);
     if dev_mode() {
         return; // 开发模式：窗口始终保持可见
     }
@@ -2703,9 +2733,12 @@ fn hide_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
 
 fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let _span = crate::perf::span("show");
+    hover_trail_cancel(ui);
     HIDDEN_CLEANUP.with(|timer| timer.stop());
     EXIT_TIMER.with(|timer| timer.stop());
-    ui.set_motion_enabled(platform::motion_enabled());
+    let motion_enabled = platform::motion_enabled();
+    ui.set_motion_enabled(motion_enabled);
+    ui.global::<HoverEcho>().set_enabled(motion_enabled);
     ui.set_gpu_warmup(false);
     cancel_wheel_scroll();
     let prev = platform::foreground_hwnd();
@@ -2783,6 +2816,15 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     platform::configure_custom_window(hwnd);
     // 主窗口创建后才能装 WM_MOUSEWHEEL 子类（首次显示 / 重复显示都走这里，幂等）。
     install_smooth_wheel(ui);
+    hover_trail_sync_geometry(ui);
+    {
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            if let Some(ui) = weak.upgrade() {
+                hover_trail_sync_geometry(&ui);
+            }
+        });
+    }
     ui.set_reveal(1.);
     WINDOW_VISIBLE.store(true, Ordering::SeqCst);
     drop(stage);
@@ -3453,6 +3495,8 @@ fn fill_emoji(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     ui.set_emoji_cats(ModelRc::new(VecModel::from(cat_model)));
     ui.set_emoji_cat(cat as i32);
     ui.set_emoji_skin(skin as i32);
+    hover_trail_sync_geometry(ui);
+    hover_trail_schedule_geometry_sync(ui);
 }
 
 fn choose_save_path(
@@ -4070,6 +4114,13 @@ fn save_settings_from_ui(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     };
     if old.3 != new_lang {
         let _ = slint::select_bundled_translation(lang_code(new_lang));
+        // Translated labels change FilterTab widths: re-read geometry after layout.
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            if let Some(ui) = weak.upgrade() {
+                hover_trail_sync_geometry(&ui);
+            }
+        });
     }
     sync_tray_visible(f_tray);
     set_tray_gray(f_tray_style == 1);
@@ -4090,6 +4141,342 @@ fn save_settings_from_ui(ui: &AppWindow, st: &Arc<Mutex<State>>) {
         st.lock().unwrap().hotkeys = svc;
     }
     toast(ui, st, "已保存");
+}
+
+// ===== Hover Echo: raw pointer-trail driven FilterTab echo =====
+//
+// Slint buffers/coalesces CursorMoved before it reaches the slint tree, so the
+// has-hover transition stream cannot reconstruct a fast sweep (it may jump
+// straight from outside the row to tab 4, with no anchor at all). The official
+// Slint winit window-event filter (on_winit_window_event) records every winit
+// CursorMoved with its GetMessageTime before Slint calls buffer_mouse_move.
+// Here we hit-test the raw segments against the real FilterTab rectangles
+// reported by Slint layout, keep one last_seen timestamp per tab, and derive
+// brightness purely from real elapsed time. No queued replay, no direction
+// prediction.
+
+const HOVER_TRAIL_TICK_MS: u64 = 16;
+const HOVER_TRAIL_FADE_MS: u32 = 180;
+
+const HOVER_TRAIL_LEVEL_CAP: usize = 12288;
+
+struct HoverTrailState {
+    trail: crate::hover_trail::Trail,
+    rects: [crate::hover_trail::Rect; 7],
+    geometry_ready: bool,
+    /// App-wide generic targets (everything except the dedicated FilterTab set).
+    board: crate::hover_trail::Board,
+    geom_epoch: i32,
+    scale: f32,
+    gen: u64,
+    tick_scheduled: bool,
+}
+
+thread_local! {
+    static HOVER_TRAIL: RefCell<HoverTrailState> = RefCell::new(HoverTrailState {
+        trail: crate::hover_trail::Trail::new(HOVER_TRAIL_FADE_MS),
+        rects: [crate::hover_trail::Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; 7],
+        geometry_ready: false,
+        board: crate::hover_trail::Board::new(HOVER_TRAIL_FADE_MS),
+        geom_epoch: 0,
+        scale: 1.0,
+        gen: 0,
+        tick_scheduled: false,
+    });
+    static HOVER_TRAIL_UI: RefCell<Option<Weak<AppWindow>>> = RefCell::new(None);
+    static HOVER_TRAIL_LEVELS: RefCell<Option<Rc<VecModel<f32>>>> = RefCell::new(None);
+    static HOVER_TRAIL_WRITTEN: RefCell<Vec<f32>> = RefCell::new(vec![0.0; HOVER_TRAIL_LEVEL_CAP]);
+    static HOVER_TRAIL_SCRATCH: RefCell<Vec<f32>> = RefCell::new(Vec::new());
+}
+
+fn hover_trail_zero(ui: &AppWindow) {
+    let g = ui.global::<HoverEcho>();
+    g.set_tab_echo_0(0.0);
+    g.set_tab_echo_1(0.0);
+    g.set_tab_echo_2(0.0);
+    g.set_tab_echo_3(0.0);
+    g.set_tab_echo_4(0.0);
+    g.set_tab_echo_5(0.0);
+    g.set_tab_echo_6(0.0);
+}
+
+fn hover_trail_write(ui: &AppWindow, levels: &[f32; 7]) {
+    let g = ui.global::<HoverEcho>();
+    g.set_tab_echo_0(levels[0]);
+    g.set_tab_echo_1(levels[1]);
+    g.set_tab_echo_2(levels[2]);
+    g.set_tab_echo_3(levels[3]);
+    g.set_tab_echo_4(levels[4]);
+    g.set_tab_echo_5(levels[5]);
+    g.set_tab_echo_6(levels[6]);
+}
+
+/// Drop the trail, invalidate any already-scheduled tick, zero all levels and
+/// discard raw samples that have not been processed yet. Called on scroll /
+/// page/filter/search changes / window hide / layout changes.
+fn hover_trail_cancel(ui: &AppWindow) {
+    HOVER_TRAIL.with(|cell| {
+        let mut s = cell.borrow_mut();
+        s.gen = s.gen.wrapping_add(1);
+        s.tick_scheduled = false;
+        s.trail.reset();
+        s.board.reset_trail();
+    });
+    platform::reset_pointer_trace();
+    hover_trail_zero(ui);
+    hover_trail_zero_generic();
+}
+
+fn hover_trail_zero_generic() {
+    let Some(model) = HOVER_TRAIL_LEVELS.with(|cell| cell.borrow().clone()) else {
+        return;
+    };
+    HOVER_TRAIL_WRITTEN.with(|cell| {
+        let mut written = cell.borrow_mut();
+        for (i, w) in written.iter_mut().enumerate() {
+            if *w != 0.0 {
+                model.set_row_data(i, 0.0);
+                *w = 0.0;
+            }
+        }
+    });
+}
+
+fn hover_trail_tab_geometry(idx: i32, x: f32, y: f32, w: f32, h: f32) {
+    if !(0..7).contains(&idx) {
+        return;
+    }
+    HOVER_TRAIL.with(|cell| {
+        let mut s = cell.borrow_mut();
+        s.rects[idx as usize] = crate::hover_trail::Rect { x, y, w, h };
+        s.geometry_ready = s.rects.iter().all(|r| r.w > 0.0 && r.h > 0.0);
+    });
+}
+
+/// Re-read the seven real FilterTab rectangles (logical window coords) from
+/// Slint after layout or language/DPI changes. Also cancels any in-flight trail:
+/// old geometry/time data must never be replayed against new layout.
+fn hover_trail_rect(slot: i32, x: f32, y: f32, w: f32, h: f32) {
+    if slot < 0 || slot as usize >= HOVER_TRAIL_LEVEL_CAP {
+        return;
+    }
+    HOVER_TRAIL.with(|cell| {
+        cell.borrow_mut()
+            .board
+            .set_rect(slot as usize, Some(crate::hover_trail::Rect { x, y, w, h }));
+    });
+}
+
+fn hover_trail_refresh_geometry(ui: &AppWindow) {
+    hover_trail_cancel(ui);
+    let scale = ui.window().scale_factor();
+    HOVER_TRAIL.with(|cell| {
+        let mut s = cell.borrow_mut();
+        s.scale = if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        };
+        s.geometry_ready = false;
+        for r in s.rects.iter_mut() {
+            *r = crate::hover_trail::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 0.0,
+                h: 0.0,
+            };
+        }
+    });
+    // Generic targets: invalidate the registry and bump the geometry epoch so
+    // every currently-mounted EchoOverlay re-reports its real layout rect. Old
+    // (unmounted) rects are gone for good and can never cause a stale echo.
+    let epoch = HOVER_TRAIL.with(|cell| {
+        let mut s = cell.borrow_mut();
+        s.board.clear_rects();
+        s.geom_epoch = s.geom_epoch.wrapping_add(1);
+        s.geom_epoch
+    });
+    ui.global::<HoverEcho>().set_geometry_epoch(epoch);
+    // Public Slint function calls HoverEcho.tab-geometry 7 times synchronously.
+    ui.invoke_report_filter_tabs();
+}
+
+thread_local! {
+    static HOVER_TRAIL_GEOM_PENDING: Cell<bool> = Cell::new(false);
+}
+
+/// Structural sync: refresh immediately, then schedule one follow-up pass after
+/// Slint has created / laid out repeater children (menus, new list windows,
+/// settings tab content). The pending latch prevents a Timer feedback loop.
+fn hover_trail_sync_geometry(ui: &AppWindow) {
+    hover_trail_refresh_geometry(ui);
+    hover_trail_schedule_geometry_sync(ui);
+}
+
+fn hover_trail_schedule_geometry_sync(ui: &AppWindow) {
+    if HOVER_TRAIL_GEOM_PENDING.with(|c| c.replace(true)) {
+        return;
+    }
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(Duration::from_millis(30), move || {
+        HOVER_TRAIL_GEOM_PENDING.with(|c| c.set(false));
+        if let Some(ui) = weak.upgrade() {
+            // This is a follow-up to the synchronous sync that already cleared
+            // old targets and started a fresh trail. Do NOT call
+            // hover_trail_refresh_geometry here: its cancel/reset wipes every
+            // raw sample and afterglow accumulated since the scroll/tab switch
+            // and caused the "hover feels delayed" regression. Bump the epoch
+            // so newly created overlay children report their layout; set_rect
+            // is idempotent. The immediate refresh still owns clearing.
+            let epoch = HOVER_TRAIL.with(|cell| {
+                let mut s = cell.borrow_mut();
+                s.geom_epoch = s.geom_epoch.wrapping_add(1);
+                s.geom_epoch
+            });
+            ui.global::<HoverEcho>().set_geometry_epoch(epoch);
+            ui.invoke_report_filter_tabs();
+        }
+    });
+}
+
+fn hover_trail_allowed(ui: &AppWindow) -> bool {
+    ui.global::<HoverEcho>().get_enabled() && ui.window().is_visible()
+}
+
+fn hover_trail_write_generic(now: u32) {
+    let Some(model) = HOVER_TRAIL_LEVELS.with(|cell| cell.borrow().clone()) else {
+        return;
+    };
+    HOVER_TRAIL_SCRATCH.with(|cell| {
+        let mut scratch = cell.borrow_mut();
+        HOVER_TRAIL.with(|tc| tc.borrow().board.levels_into(now, &mut scratch));
+        HOVER_TRAIL_WRITTEN.with(|wc| {
+            let mut written = wc.borrow_mut();
+            for i in 0..scratch.len().min(HOVER_TRAIL_LEVEL_CAP) {
+                let v = scratch[i];
+                if (v - written[i]).abs() > 0.0005 {
+                    model.set_row_data(i, v);
+                    written[i] = v;
+                }
+            }
+        });
+    });
+}
+
+fn hover_trail_apply_now(ui: &AppWindow) {
+    let now = platform::pointer_clock_ms();
+    let (levels, mut more, gen) = HOVER_TRAIL.with(|cell| {
+        let s = cell.borrow();
+        (
+            s.trail.levels(now, &s.rects),
+            s.trail.needs_animation(now, &s.rects),
+            s.gen,
+        )
+    });
+    hover_trail_write(ui, &levels);
+    more |= HOVER_TRAIL.with(|cell| cell.borrow().board.needs_animation(now));
+    hover_trail_write_generic(now);
+    if more {
+        let arm = HOVER_TRAIL.with(|cell| {
+            let mut s = cell.borrow_mut();
+            if s.gen == gen && !s.tick_scheduled {
+                s.tick_scheduled = true;
+                true
+            } else {
+                false
+            }
+        });
+        if arm {
+            slint::Timer::single_shot(Duration::from_millis(HOVER_TRAIL_TICK_MS), move || {
+                hover_trail_tick(gen)
+            });
+        }
+    }
+}
+
+fn hover_trail_tick(gen: u64) {
+    let Some(ui) = HOVER_TRAIL_UI.with(|cell| cell.borrow().as_ref().and_then(|w| w.upgrade()))
+    else {
+        HOVER_TRAIL.with(|cell| {
+            let mut s = cell.borrow_mut();
+            s.gen = s.gen.wrapping_add(1);
+            s.tick_scheduled = false;
+            s.trail.reset();
+            s.board.reset_trail();
+        });
+        hover_trail_zero_generic();
+        return;
+    };
+    let valid = HOVER_TRAIL.with(|cell| {
+        let mut s = cell.borrow_mut();
+        if s.gen != gen {
+            false
+        } else {
+            s.tick_scheduled = false;
+            true
+        }
+    });
+    if !valid {
+        return;
+    }
+    if platform::take_pointer_abort() || !hover_trail_allowed(&ui) {
+        hover_trail_cancel(&ui);
+        return;
+    }
+    hover_trail_apply_now(&ui);
+}
+
+/// UI-thread consumer for the raw winit CursorMoved queue (woken by the
+/// official on_winit_window_event filter through platform::set_pointer_trace_wake).
+/// Runs once per batch, then only a 16ms timer chain while some non-held tab is
+/// still fading.
+fn hover_trail_pump() {
+    let Some(ui) = HOVER_TRAIL_UI.with(|cell| cell.borrow().as_ref().and_then(|w| w.upgrade()))
+    else {
+        return;
+    };
+    if platform::take_pointer_abort() || !hover_trail_allowed(&ui) {
+        hover_trail_cancel(&ui);
+        return;
+    }
+    let scale = ui.window().scale_factor();
+    let stored = HOVER_TRAIL.with(|cell| cell.borrow().scale);
+    if (scale - stored).abs() > 1e-4 {
+        hover_trail_sync_geometry(&ui);
+        return;
+    }
+    let ready = HOVER_TRAIL.with(|cell| cell.borrow().geometry_ready);
+    if !ready {
+        hover_trail_sync_geometry(&ui);
+        return;
+    }
+    let mut samples = Vec::new();
+    platform::take_pointer_samples(&mut samples);
+    let inside = platform::pointer_inside_window();
+    let now = platform::pointer_clock_ms();
+    HOVER_TRAIL.with(|cell| {
+        let mut s = cell.borrow_mut();
+        let scale = s.scale;
+        let rects = s.rects;
+        for ps in &samples {
+            let sample = crate::hover_trail::Sample {
+                t_ms: ps.t_ms,
+                x: ps.x as f32 / scale,
+                y: ps.y as f32 / scale,
+            };
+            s.trail.ingest(sample, &rects);
+            s.board.ingest(sample);
+        }
+        if !inside {
+            if s.trail.cursor().is_some() {
+                s.trail.leave_window(now, &rects);
+            }
+            if s.board.cursor().is_some() {
+                s.board.leave_window(now);
+            }
+        }
+    });
+    hover_trail_apply_now(&ui);
 }
 
 pub fn run() -> anyhow::Result<()> {
@@ -4229,6 +4616,26 @@ pub fn run() -> anyhow::Result<()> {
 
     fill_settings_ui(&ui, &settings, &paths);
     {
+        ui.global::<HoverEcho>()
+            .on_tab_geometry(move |idx, x, y, w, h| hover_trail_tab_geometry(idx, x, y, w, h));
+        ui.global::<HoverEcho>()
+            .on_trail_rect(move |slot, x, y, w, h| hover_trail_rect(slot, x, y, w, h));
+        let weak_layout = ui.as_weak();
+        ui.global::<HoverEcho>().on_layout_dirty(move || {
+            let weak = weak_layout.clone();
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                if let Some(ui) = weak.upgrade() {
+                    hover_trail_sync_geometry(&ui);
+                }
+            });
+        });
+        let model: Rc<VecModel<f32>> = Rc::new(VecModel::from(vec![0.0f32; HOVER_TRAIL_LEVEL_CAP]));
+        ui.global::<HoverEcho>()
+            .set_trail_levels(ModelRc::new(model.clone()));
+        HOVER_TRAIL_LEVELS.with(|cell| *cell.borrow_mut() = Some(model));
+        HOVER_TRAIL_UI.with(|cell| *cell.borrow_mut() = Some(ui.as_weak()));
+    }
+    {
         let weak = ui.as_weak();
         let state = st.clone();
         platform::on_activation(move |active| {
@@ -4276,6 +4683,7 @@ pub fn run() -> anyhow::Result<()> {
         let st = st.clone();
         ui.on_search_edited(move |text| {
             if let Some(ui) = weak.upgrade() {
+                hover_trail_cancel(&ui);
                 let page = {
                     let mut s = st.lock().unwrap();
                     if s.page == PAGE_EMOJI {
@@ -4323,6 +4731,7 @@ pub fn run() -> anyhow::Result<()> {
         let st = st.clone();
         ui.on_filter_clicked(move |idx| {
             if let Some(ui) = weak.upgrade() {
+                hover_trail_cancel(&ui);
                 let kw = {
                     let mut s = st.lock().unwrap();
                     s.filter = idx.clamp(0, 6) as usize;
@@ -4341,6 +4750,7 @@ pub fn run() -> anyhow::Result<()> {
         let st = st.clone();
         ui.on_emoji_clicked(move || {
             if let Some(ui) = weak.upgrade() {
+                hover_trail_cancel(&ui);
                 let (enabled, kw) = {
                     let mut s = st.lock().unwrap();
                     s.page = PAGE_EMOJI;
@@ -4449,6 +4859,9 @@ pub fn run() -> anyhow::Result<()> {
         let st = st.clone();
         ui.on_viewport_scrolled(move || {
             if let Some(ui) = weak.upgrade() {
+                // Drop trail immediately on scroll/layout change, then refresh the
+                // real target geometry AFTER the virtual window has been updated.
+                hover_trail_cancel(&ui);
                 // 布局变化（含窗口缩放）时刷新缩放因子缓存，滚轮子类回调要用它换算坐标。
                 cache_wheel_scale(&ui);
                 if apply_virtual_window(&ui, false) {
@@ -4457,6 +4870,7 @@ pub fn run() -> anyhow::Result<()> {
                 // 窗口被拉大后内容可能不足一屏：这时没有滚动条，ListView 不会再发
                 // near-end，只能在这里按视口高度补页。
                 maybe_fill_viewport(&ui, &st);
+                hover_trail_sync_geometry(&ui);
             }
         });
     }
@@ -4494,6 +4908,7 @@ pub fn run() -> anyhow::Result<()> {
         ui.on_item_context_menu(move |id, x, y, ctrl| {
             if let Some(ui) = weak.upgrade() {
                 open_context_menu(&ui, &st, id as i64, x, y, ctrl);
+                hover_trail_sync_geometry(&ui);
             }
         });
     }
@@ -4570,6 +4985,7 @@ pub fn run() -> anyhow::Result<()> {
                         ui.set_ctx_visible(false);
                     }
                 }
+                hover_trail_sync_geometry(&ui);
             }
         });
     }
@@ -4607,6 +5023,7 @@ pub fn run() -> anyhow::Result<()> {
                     }
                     _ => {}
                 }
+                hover_trail_sync_geometry(&ui);
             }
         });
     }
@@ -4619,6 +5036,8 @@ pub fn run() -> anyhow::Result<()> {
                 let mut s = st.lock().unwrap();
                 s.pending_action.clear();
                 s.pending_delete.clear();
+                drop(s);
+                hover_trail_sync_geometry(&ui);
             }
         });
     }
@@ -4649,6 +5068,7 @@ pub fn run() -> anyhow::Result<()> {
             if let Some(ui) = weak.upgrade() {
                 ui.set_note_visible(false);
                 let _ = &st;
+                hover_trail_sync_geometry(&ui);
             }
         });
     }
@@ -4870,12 +5290,14 @@ pub fn run() -> anyhow::Result<()> {
         let st = st.clone();
         ui.on_open_settings(move || {
             if let Some(ui) = weak.upgrade() {
+                hover_trail_cancel(&ui);
                 let s = st.lock().unwrap();
                 fill_settings_ui(&ui, &s.settings, &s.paths);
                 drop(s);
                 st.lock().unwrap().page = PAGE_SETTINGS;
                 ui.set_settings_tab(0);
                 ui.set_page(PAGE_SETTINGS);
+                hover_trail_sync_geometry(&ui);
             }
         });
     }
@@ -4884,7 +5306,9 @@ pub fn run() -> anyhow::Result<()> {
         let st = st.clone();
         ui.on_close_settings(move || {
             if let Some(ui) = weak.upgrade() {
+                hover_trail_cancel(&ui);
                 close_settings_or_page(&ui, &st);
+                hover_trail_sync_geometry(&ui);
             }
         });
     }
@@ -4945,7 +5369,9 @@ pub fn run() -> anyhow::Result<()> {
         }
         ui.on_key_action(move |k| {
             if let Some(ui) = weak.upgrade() {
+                hover_trail_cancel(&ui);
                 handle_key(&ui, &st, k.as_str());
+                hover_trail_sync_geometry(&ui);
             }
         });
     }
@@ -5124,6 +5550,10 @@ pub fn run() -> anyhow::Result<()> {
             }
         });
     }
+
+    // Register the official winit event filter after the AppWindow exists and
+    // before the first show (show_panel is scheduled on the event loop below).
+    install_winit_pointer_trace(&ui);
 
     if !settings.silent_start || dev_mode() {
         let w = ui.as_weak();
