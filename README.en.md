@@ -1,181 +1,68 @@
-<div align="center">
-
-<img src="assets/images/icon.png" width="120" height="120" alt="Arpeggio Logo" />
-
 # Arpeggio
 
-**A lightweight, fast, and secure cross-platform clipboard manager**
+A lightweight Windows clipboard history manager built natively with **Rust + Slint**.
 
-[![Release](https://img.shields.io/github/v/release/Crequency/Arpeggio?style=flat-square&logo=github)](https://github.com/Crequency/Arpeggio/releases)
-[![License](https://img.shields.io/github/license/Crequency/Arpeggio?style=flat-square)](LICENSE)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue?style=flat-square)](https://github.com/Crequency/Arpeggio/releases)
-[![Go](https://img.shields.io/badge/Go-1.25-00ADD8?style=flat-square&logo=go)](https://golang.org)
+> Branch `rust-slint-rewrite`: the current Rust + Slint build is a Windows x64 desktop app. The old Go/Wails/frontend sources were removed in this rewrite (they remain in git history).
 
-[简体中文](README.md) · [English](#) · [Project](https://github.com/Crequency/Arpeggio)
+## Features
 
-</div>
+- Clipboard listener for text, images, links, code and files; SQLite storage compatible with legacy AES-256-GCM data.
+- Global hotkey, Alt+1..6 group hotkeys, tray icon, hide-on-blur and single instance.
+- Search, 7 filter groups, grouped image/text rows, 20-item paging, back-to-top.
+- Context menu (paste, copy, details, note, favorite, pin, browser/Explorer, save image, delete), Ctrl multi-select and bulk delete.
+- Details overlay with original image preview and code syntax highlighting via Slint StyledText.
+- Emoji picker: 1870 emoji, 9 categories, search, 12-column grid and 6 skin tones.
+- Six settings tabs: theme, language (zh / zh-TW / en), hotkey recording, clipboard behavior, data, extensions, about.
+- JSON export, diagnostic ZIP export and GitHub Releases update check.
+- Draggable frameless window; windowPosition center / follow cursor / remember.
 
-![](./assets/images/poster.png)
+## Build
 
----
+Requires a stable Rust toolchain (MSVC) and Windows 10/11. Windows-only for now (`platform.rs` is `cfg(windows)`).
 
-## ✨ Features
-
-- 🕐 **Auto-record** — Silently monitors your clipboard in the background; supports text, images, links, code snippets, and files
-- ⚡ **Instant access** — Global hotkey <kbd>Alt</kbd> + <kbd>`</kbd> to summon the panel instantly (customizable)
-- 🔍 **Smart search** — Real-time full-text search with type filtering, find any history item in milliseconds
-- ⭐ **Favorites & Pin** — Mark important items to keep forever; pinned items always stay at the top
-- 📂 **Smart actions** — Context-aware actions based on content type: image→preview/save, file→reveal in explorer, link→open in browser, code→syntax highlighting, all one-click away
-- 😀 **Emoji picker** — Built-in emoji library; click to copy, double-click to paste directly; supports search and skin-tone switching (can be toggled in settings)
-- 🔐 **Local encryption** — All content encrypted with AES-256-GCM; keys stored in the system Keychain — your data never leaves your device
-- 🖥️ **Native cross-platform** — Deep integration with Windows, macOS, and Linux; installer ≤ 20 MB
-- 🎨 **Dual themes** — Switch freely between dark and light mode
-- 🌏 **Multilingual** — Simplified Chinese, Traditional Chinese, and English
-- 📤 **Data export** — One-click JSON export; your data, your control
-
----
-
-## 📦 Download
-
-Visit [GitHub Releases](https://github.com/Crequency/Arpeggio/releases) to download the latest version.
-
-| Platform | File | Notes |
-|----------|------|-------|
-| Windows x64 Portable | `Arpeggio_x.x.x_windows_x64-portable.exe` | Double-click to run, no installation required |
-| Windows x64 Installer | `Arpeggio_x.x.x_windows_x64-setup.exe` | Installer with setup wizard |
-| Windows x86 Portable | `Arpeggio_x.x.x_windows_x86-portable.exe` | For 32-bit systems |
-| macOS Apple Silicon | `Arpeggio_x.x.x_darwin_aarch64.dmg` | M-series chips |
-| macOS Intel | `Arpeggio_x.x.x_darwin_x64.dmg` | Intel chips |
-| macOS Universal | `Arpeggio_x.x.x_darwin_universal.dmg` | Supports both Apple Silicon & Intel |
-| Linux x64 | `Arpeggio_x.x.x_linux_x64.tar.gz` | Requires system tray support (X11) |
-
----
-
-## 🚀 Quick Start
-
-1. Download and launch Arpeggio — it will quietly reside in your system tray
-2. Copy anything as usual (text, images, links…) — Arpeggio records it automatically
-3. Press <kbd>Alt</kbd> + <kbd>`</kbd> to open the panel
-4. Search or browse your history, then click any item to paste it into the current app
-
-**Keyboard shortcuts:**
-
-**Global shortcuts (work even when panel is not focused)**
-
-| Shortcut | Action |
-|----------|--------|
-| `Alt` + `` ` `` | Toggle panel |
-| `Alt` + `1` ~ `6` (Windows) / `Cmd` + `1` ~ `6` (Mac) | Switch category tab |
-| `Alt` + `Space` (Windows) | Preview selected item (fallback) |
-
-**In-app shortcuts (when panel is focused)**
-
-| Shortcut | Action |
-|----------|--------|
-| `Tab` / `Shift`+`Tab` | Switch content type (main view) / Switch emoji category (emoji view) |
-| `←` / `→` | Switch content type |
-| `↑` / `↓` | Navigate items |
-| `Enter` | Paste selected item |
-| `Space` (single press) | Preview / view detail |
-| `Space` (double press) | Primary action (image→save / file→reveal in explorer / link→open in browser) |
-| `Ctrl` + click (Windows) / `Cmd` + click (Mac) | Toggle selection (multiselect、deselect) |
-| `Ctrl` + right-click (Windows) / `Cmd` + right-click (Mac) | Add to selection (context menu) |
-| `Esc` | Close panel / clear selection / exit settings or emoji view |
-| `Delete` / `Backspace` | Delete selected item (supports batch) |
-| Double-click item | Paste (when paste trigger mode is set to "double-click") |
-
----
-
-## 🖼️ Screenshots
-
-<details open>
-<summary>Simplified Chinese</summary>
-
-![Simplified Chinese](./assets/images/main_zh_sc.png)
-
-</details>
-
-<details>
-<summary>English</summary>
-
-![English](./assets/images/main_en.png)
-
-</details>
-
-<details>
-<summary>Traditional Chinese</summary>
-
-![Traditional Chinese](./assets/images/settings_zh_tc.png)
-
-</details>
-
-<details>
-<summary>Emoji Picker</summary>
-
-![Emoji Picker](./assets/images/emoji-picker.png)
-
-</details>
-
----
-
-## 🗺️ Roadmap
-
-- [ ] Data import (JSON restore)
-- [ ] Rich text / HTML format preservation
-- [ ] Auto-update (in-app download & install)
-- [x] CI/CD automated builds & releases
-- [ ] Linux AppImage / deb / rpm packages
-- [ ] Quick-paste with number keys (`1~9` to paste corresponding items)
-- [ ] Multi-device E2E encrypted sync
-
----
-
-## ⚠️ macOS Notes
-
-### "Cannot open — unidentified developer"
-
-Arpeggio is currently distributed without an Apple Developer certificate (ad-hoc signed). macOS Gatekeeper may block it on first launch.
-
-**Fix:**
-
-1. Drag `Arpeggio.app` into your **Applications** folder
-2. Double-click to open (being blocked is expected — dismiss the dialog)
-3. Go to **System Settings → Privacy & Security**, scroll to the bottom, and click **"Open Anyway"**
-
-> Alternatively, **right-click (Control + click) → Open** in Finder, then click "Open" in the dialog.
-
-### "Arpeggio.app is damaged and can't be opened"
-
-Run this command in Terminal:
-
-```bash
-xattr -cr /Applications/Arpeggio.app
+```powershell
+cargo check -j 4
+cargo build --release -j 4
+.\target\release\arpeggio.exe
 ```
 
-This removes the quarantine attribute that triggers Gatekeeper. Then try opening again.
+Default data directory: `%APPDATA%\Arpeggio` (compatible with the old build). For development always isolate data:
 
-### Accessibility Permission (required for auto-paste)
+```powershell
+$env:ARPEGGIO_DATA_DIR = 'D:\some\testdata'
+$env:ARPEGGIO_NO_AUTOHIDE = '1'
+.\target\debug\arpeggio.exe
+```
 
-Arpeggio simulates `Cmd+V` to paste content into the target app, which requires Accessibility permission.
+Self-test: `& .\target\release\arpeggio.exe --selftest` (decrypts the first 200 items in the configured data directory).
 
-The system will prompt you the first time you trigger a paste — just follow the instructions.
+### Windows installer (NSIS)
 
-> ⚠️ **After every upgrade**, you must remove the old Arpeggio entry from **System Settings → Privacy & Security → Accessibility** and re-authorize. Otherwise the panel closes but content doesn't paste.
->
-> See [macOS Accessibility Guide](docs/macos-accessibility.md) for details.
+On `v*` tags CI uploads `Arpeggio_<version>_windows_x64-setup.exe` to the Release (see [DEV.md](./DEV.md) for local builds). The installer flow is: language selection → **Installation Type** → Welcome → **Additional options** → install directory → install → finish.
 
----
+- **Languages**: before any page, the standard MUI language dialog offers 简体中文 / English / 日本語 / 한국어 / Français / Deutsch / Español; English is the fallback. The last choice is remembered and preselected next time, and the dialog is still shown every time.
+- **Installation scope**:
+  - `User Installation` (default): current user only, no administrator rights and no elevation prompt; files go to `%LOCALAPPDATA%\Programs\Arpeggio`, and shortcuts, the uninstall registry key (HKCU) and auto-start all use the current-user scope.
+  - `Global Installation`: all users. Requires administrator approval, so the installer relaunches itself elevated via `runas`; files go to `Program Files\Arpeggio` (64-bit `Program Files` when available); the Start menu and uninstall registry key (HKLM) use the all-users scope. Uninstalling also asks for elevation again.
+  - If an NSIS installation is found (both HKCU and HKLM uninstall keys are checked), the installation type is locked to the existing scope and both radio buttons are disabled, with the installed scope and path shown. If both scopes are installed, both are listed and disabled; continuing upgrades the user scope and keeps the global one, or use **Change installation type…** to remove both first. **Change installation type…** is shown only while an installation is detected: after a localized confirmation it runs the existing `Uninstall.exe /S` and waits for completion (keeping `%APPDATA%\Arpeggio` configuration and clipboard data). On success the lock is cleared, the button is hidden and the installer stays on the page so a new scope can be chosen. A failed, UAC-cancelled or timed-out (60 s) uninstall keeps the lock and lets the user retry. A legacy Go/Wails installation (`C:\Program Files\Dynesshely\Arpeggio`, managed by its own uninstaller) is still only reported with a warning; uninstall it from Settings > Apps first.
+- **Running Arpeggio**: before leaving Installation Type, before files are written (also covering the elevated relaunch), and at uninstaller startup, the installer looks for the Arpeggio main window. If it is running, a localized Yes/No prompt explains that it must be closed; Yes closes that instance and continues, No stays on the page without installing. Silent `/S` installs/uninstalls close it automatically without a MessageBox; a failure shows a localized error and aborts with a non-zero exit code.
+- **Additional options**: `Create a Start menu shortcut` is **checked** by default; `Create a desktop shortcut` is **unchecked** by default; `Start Arpeggio automatically when I sign in` is **unchecked** by default. Unticking an option never cancels the installation.
+- **Auto-start**: aligned with the app’s `apply_auto_start`. Both scopes use the current user’s `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `Arpeggio` (the quoted full path of `Arpeggio.exe`); no HKLM Run value is written. At startup the app reads this value back and syncs `settings.autoStart` when the value exactly matches the quoted current-exe path, so the installer and the app’s settings toggle agree. When unchecked, the installer only removes a Run value that still points at this installation (or the previous installation of the same scope).
+- **Uninstall**: uses the scope recorded in `$INSTDIR\install-scope.txt` to remove that scope’s files, shortcuts, uninstall registry key and a Run value still pointing at this installation. `%APPDATA%\Arpeggio` user data is kept. The desktop shortcut is kept while the other scope still has an installation.
+- **Upgrade/reinstall**: same-scope installs overwrite in place and keep the previous directory; unticked shortcuts/auto-start are removed on reinstall.
 
-## 🤝 Contributing
+## Layout
 
-Issues and Pull Requests are welcome!
+- `src/`: `app.rs` state/Slint bridge, `storage.rs` SQLite, `crypto.rs` AES-GCM + Windows credential, `clipboard.rs`, `hotkey.rs`, `platform.rs`, `highlight.rs`, `i18n.rs`, `diagnostics.rs`, `config.rs`.
+- `ui/`: `app.slint`, `icons/*.svg`, `emoji-data.json`, `i18n/{zh,zh-TW,en}/LC_MESSAGES/arpeggio.po`, `assets/appicon.png`.
+- `.github/workflows/build.yml`: Windows x64 build, portable ZIP and tag Release upload.
+- `changelog/`: historical release notes (old Wails releases).
 
-- **Bug reports** → [GitHub Issues](https://github.com/Crequency/Arpeggio/issues)
-- **Feature requests** → [GitHub Discussions](https://github.com/Crequency/Arpeggio/discussions)
-- **Developer guide** → See [CONTRIBUTING.md](docs/CONTRIBUTING.md) (coming soon)
+## Known limitations
 
----
+- Windows x64 only; CI builds an NSIS installer (requires makensis locally). No in-app download yet (update check opens the Release page); no macOS/Linux platform layer.
+- Unknown interactive paths (auto paste, hotkey recording, dragging) still need manual verification; simulated input is not used for validation.
 
-## 📄 License
+## License
 
-[Apache-2.0](LICENSE) © 2026 Dynesshely
+Apache-2.0.

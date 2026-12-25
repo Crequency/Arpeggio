@@ -1,208 +1,158 @@
-# Arpeggio 开发指南
+# Development (Rust + Slint)
 
-## 快速开始
+## Requirements
 
-```powershell
-pwsh -File scripts/dev.ps1
-```
+- Rust stable / cargo (tested with Rust 1.100.1, Windows 11 x64, MSVC).
+- Windows (platform layer is `cfg(windows)`).
 
-脚本做的事：
-
-1. 启动 **`vite build --watch`**（持续增量构建到 `frontend/dist`，**没有 dev server**）
-2. 等首次构建完成
-3. 启动 **`wails dev -assetdir ./frontend/dist`**（wails 用自己的 devserver 提供 dist，
-   并在 dist 变化时自动刷新窗口）
-
-热更新行为：
-
-| 改动 | 生效方式 | 耗时 |
-|---|---|---|
-| `.vue` / `.ts` / `.css` | Vite 增量重建 dist → wails 自动刷新页面 | ~1–2 秒 |
-| `.go` | wails 自动重编译并重启应用 | ~20 秒 |
-| `wails.json` / 构建配置 | 需手动重启本脚本 | — |
-
-退出：<kbd>Ctrl</kbd>+<kbd>C</kbd>，脚本会清理它启动的构建进程。
-
-> 页面刷新是**整页刷新**而非 HMR 局部热更新——这是为了绕开下面这个问题所付的代价，
-> 换来的是内存稳定（~550 MB）而不是每小时涨 20 GB。
-
-## 为什么不用默认的 `wails dev` ← 必读
-
-`wails dev` 默认通过 `wails.json` 的 `frontend:dev:watcher` 自己拉起 `npm run dev`，
-让 WebView2 从 **Vite dev server** 加载前端。**该组合会内存失控**（2026-10-19 实测）：
-
-| 场景 | 内存增长 | CPU |
-|---|---|---|
-| `wails dev` 拉起的 Vite dev server | **14~27 GB/小时** | ~2 核 |
-| 同上 + `-noreload` | 24.76 GB/小时 | 1.86 核 |
-| 同上 + `server.hmr=false` | 26.38 GB/小时 | 1.99 核 |
-| 同上但 Vite 由脚本独立启动（非 wails 子进程） | 17.40 GB/小时 | 1.73 核 |
-| 纯 Vite dev server（无 WebView2 加载） | 0.01 GB/小时 | 0 核 |
-| 纯 Vite + 重放真实页面的全部 3022 个请求 | ~0 | 0.00 核 |
-| **`vite build --watch`（本方案）** | **0.02 GB/小时** | **0.00 核** |
-
-特征：**无任何外部输入、I/O 为 0、句柄与线程恒定，却稳定 2 核 + 内存线性上涨**
-→ 判定为「wails dev + WebView2 加载 Vite dev server」组合下的上游异常状态，
-与 Arpeggio 代码、Tailwind 配置无关。
-
-已排除的嫌疑（均做过对照实验）：文件监视事件（30 秒 0 事件）、HTTP 请求
-（3022 个集中在前 9 秒）、2988 个 emoji SVG 模块数量、Tailwind/CSS 重建、
-HMR WebSocket、wails reload 机制、句柄/线程泄漏、I/O、stdin EOF。
-
-因此 `wails.json` 配置为：
-
-```jsonc
-"frontend:dev:watcher": "",    // 不让 wails 启动任何前端 dev server
-"frontend:dev:serverUrl": ""   // 不使用外部 dev server，走 wails 自己的 devserver
-```
-
-> 注意：`frontend:dev:serverUrl` **不能**是 `"auto"`——watcher 为空且 serverUrl 为
-> `auto` 时 wails 会直接报错退出（`dev.go:122-124`）。
-
-## 开发实例与生产实例共存
-
-`wails dev` 的产物是 `Arpeggio-dev.exe`，安装版是 `Arpeggio.exe`。两者的**数据、
-单实例锁、全局热键、开机自启项全部隔离**，可以同时跑着做对照（比如一边用安装版
-记录剪贴板，一边在开发版上改 UI）：
-
-| 资源 | 生产实例 | 开发实例 |
-|---|---|---|
-| 数据目录 | `%APPDATA%\Arpeggio` | `%APPDATA%\Arpeggio-dev` |
-| 日志 | `<数据目录>\arpeggio*.log` | 各自目录，互不覆盖 |
-| 单实例锁 | `%TEMP%\arpeggio.lock` | `%TEMP%\arpeggio-dev.lock` |
-| 主热键 | 用户配置（默认 <kbd>Alt</kbd>+<kbd>`</kbd>） | 与生产冲突时自动加 <kbd>Shift</kbd> |
-| 切分类热键 | <kbd>Alt</kbd>+<kbd>1..6</kbd> | <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>1..6</kbd> |
-| 开机自启 | 写 `HKCU\...\Run\arpeggio` | **不写**（`SetAutoStart` 为 no-op） |
-| 窗口标题 / 托盘提示 | `Arpeggio` | `Arpeggio (dev)` |
-| 关于页版本 | `v0.1.2` | `v0.1.2-dev` |
-| 更新检查 | 正常 | 跳过 |
-
-> 热键必须隔离的原因：`RegisterHotKey`（Windows）/ `RegisterEventHotKey`（macOS）/
-> `XGrabKey`（X11）对同一组合键都是**独占**的。两个实例抢同一个键时后启动的一方
-> 注册失败，现象是"dev 里按热键没反应"，很容易被误判成 hotkey 功能坏了。
-
-### 首次启动会继承生产配置
-
-开发实例目录里没有 `settings.json` 时（第一次跑，或你手动删了它），会从生产实例
-复制一份（顺带 `key.hex` 回退密钥）。**生产目录全程只读**，开发实例的任何改动都
-不会写回生产，反之亦然；之后开发实例自己的配置不会被生产配置覆盖回去。
-
-这也是验证"配置结构变化 → 迁移逻辑"的最短路径：让生产实例保留旧版本写下的
-`settings.json`，开发实例启动时由 `settings.Open` 走一遍默认值合并 + 旧字段回填，
-再用新版 UI 读写一遍。相关单测：`internal/settings/settings_test.go`、
-`internal/config/config_test.go`。
-
-想连历史数据库一起带过来（会复制 `arpeggio.db` 与 `images/`，属于敏感数据，
-**默认不复制**）：
+## Commands
 
 ```powershell
-$env:ARPEGGIO_DEV_COPY_DATA = '1'
-pwsh -File scripts/dev.ps1
+cargo check -j 4
+cargo build -j 4
+cargo build --release -j 4
+cargo fmt --all
 ```
 
-### 运行模式怎么判定
+Always keep CPU usage low: use `-j 4` and BelowNormal priority for long builds.
 
-`config.IsDev()` 依次检查：
+## Data isolation
 
-1. 环境变量 `ARPEGGIO_DEV`（`1/true/yes/on` 或 `0/false/no/off`）
-2. 构建期 `-ldflags "-X github.com/Crequency/Arpeggio/internal/config.devModeFlag=1"`
-3. 可执行文件名是否以 `-dev` 结尾（`wails dev` 产物固定如此）
-
-`scripts/dev.ps1` 会显式设置 `ARPEGGIO_DEV=1`，所以就算直接手敲 `wails dev` 也能
-正确识别。反过来，想用开发产物模拟生产环境（排查"只有安装版才复现"的问题）：
+Never point tests at `%APPDATA%\Arpeggio`. Copy it to a root under `.meta` and set:
 
 ```powershell
-$env:ARPEGGIO_DEV = '0'
-.\build\bin\Arpeggio-dev.exe
+$env:ARPEGGIO_DATA_DIR = 'D:\Projects\.meta\crequency\arpeggio\testdata-rs'
+$env:ARPEGGIO_NO_AUTOHIDE = '1'
+.\target\debug\arpeggio.exe
 ```
 
-此时它会用 `%APPDATA%\Arpeggio`（生产数据目录）并注册生产热键——**注意别和正在
-运行的生产实例同时开**。
+The Windows DEK is read from Credential Manager target `arpeggio:dek` (the key used by the old Go version); the app never overwrites it.
 
-## 生产构建
+## Self-test
 
 ```powershell
-$env:GOTOOLCHAIN = 'go1.25.0'
-wails build
+$env:ARPEGGIO_DATA_DIR = '...\testdata-rs'
+& .\target\release\arpeggio.exe --selftest
 ```
 
-产物：`build\bin\Arpeggio.exe`
+Expected tail: `content_ok=200 content_fail=0` and `total=1075 listed=200` on the copied production DB.
 
-> **构建环境约束**：Wails CLI v2.12.0 在 Go 1.27 下无法生成 bindings
-> （`internal error: package "syscall" without types`），必须走 go.mod 声明的
-> Go 1.25 线。CI 已固定 `go-version: '1.25'`。
+## Development/visual hooks
 
-## 内存看门狗
+- `ARPEGGIO_START_PAGE=emoji|settings|menu|detail-image|detail-code|export-diagnostics`
+- `ARPEGGIO_SETTINGS_TAB=0..5`
+- `ARPEGGIO_CHECK_UPDATE=1` with settings page to trigger the update check
+- `ARPEGGIO_NO_THUMBS=1` disables thumbnails
+- `ARPEGGIO_PERF=1` writes an opt-in timing trace to `perf.csv` in the selected data directory. Use an isolated directory. Each launch replaces the previous trace.
 
-`scripts/dev.ps1` 默认每 20 秒检查一次构建进程，超过 1200 MB 会在终端告警：
+Trace rows contain the event name, monotonic start time and duration in microseconds. The bounded writer can drop events under load. Sort by start time for parallel work. The `render` event spans Slint rendering callbacks and does not measure compositor presentation. A `snapshot_hit` marks reuse of the loaded query on a warm show. Compare with tracing disabled for idle CPU and memory measurements.
+
+## Windows rendering and latency checks
+
+The default requests FemtoVG via WGPU and Direct3D 12 for transparent composition. For comparisons set `SLINT_BACKEND=winit-femtovg` (OpenGL) or `SLINT_BACKEND=winit-software` before launch. Unset the variable to restore automatic selection. Device or backend selection errors trigger a fallback attempt. A later surface or window creation failure can still require an explicit override.
+
+`src/gpu.rs` supplies the same instance and device to Slint through `unstable-wgpu-30`. Keep Slint on the 1.19 line until the WGPU API and transparent swapchain defaults have been checked on a newer version. The `dx12_init` span covers instance, adapter and device setup through backend selection. Window creation and first pipeline compilation follow separately. DX12 reserves space for 8,192 simultaneous non-sampler bindings. The manual WGPU allocation hint sets 2–4 MiB block sizes for small resources. This is not a limit on total GPU memory. This budget is independent of the thumbnail byte budget. Exercise image-heavy pages when changing it.
+
+During silent DX12 startup, immediately before the offscreen pass, a single out-of-client WM_MOUSEMOVE on the hidden app window primes winit 0.30's lazy keyboard-layout cache through update_modifiers. This does not reposition the pointer or send a keystroke. Check this path against winit's Windows keyboard implementation after upgrades. Compare warm_modifiers and wm_setfocus with show_map in the trace. WM_ACTIVATE includes WM_SETFOCUS, and show_map can include both the synchronous initial render and activation. Do not sum nested spans.
+
+The client surface translates 12 logical pixels and fades over 80 ms. The selection outline follows content geometry over 95 ms. Both respect the Windows client-area animation preference at show time. A second toggle reverses dismissal. Paste bypasses the exit delay so the target can receive focus immediately. Verify grouped text, mixed heights, image columns, key repeat, quick reversal and focus loss when changing the transition.
+
+On the first show request Slint sets logical focus on the search field just before window mapping. Later opens rely on the post-map focus call. The prepare_search span measures this step inside show_prepare. Input method resources stay out of the silent startup path. The shared emoji catalog is initialized on first use. Verify that the native window remains hidden during warmup, typing triggers a query after the first and subsequent shows, and idle CPU remains low. Image cards use the same geometry as the selection ring and share a cached surface per grid row. Subsequent thumbnail completions update only the corresponding card in the detached window model. Compact text rows use their fixed 52 px logical height for positioning and never participate in thumbnail scheduling. Measure the cost of rebuilding a chunk when thumbnails arrive as well as steady scrolling.
+
+Silent startup schedules one empty offscreen render after 40 ms. The UI thread performs this work and drops the pixel buffer. It skips the warmup if the panel has already opened or a backend was specified explicitly. The trace records this as `gpu_warmup`, including a nested `render`. Measure an immediate hotkey and a hotkey after warmup separately. Also time direct launch from process creation.
+
+For a scroll trace, compare intervals between consecutive `render` starts over the same input window and count `model` events. Each nested `model_reset` indicates a full replacement. An overlapping scroll can preserve the existing rows, but a layout or flag refresh still needs a replacement. On DX12 the next wheel step is queued after rendering. The timer also covers occlusion. Check that wheel events stop after hiding and that the fallback software path works without a notifier.
+
+Sample window message latency separately to include driver stalls outside the callbacks. Keep the display refresh rate, data mix and window size fixed.
+
+### Hidden resource lifetime
+
+A one-shot timer runs after two seconds continuously hidden. Showing the window stops it. The timer releases the Slint list model, detail text and extra thumbnails. It retains the query and geometry, up to 2 MiB of thumbnails prioritized for the expected reopening viewport and the initialized DX12 device. A single offscreen draw on the default DX12 path resolves lazy layer changes. Device polling does not wait on a fence. A snapshot can still require a readback. The timer never runs continuously.
+
+Check `hidden_release` in the timing trace and `gpu_memory` in the diagnostic log with tracing enabled. WGPU reports live allocations and reserved blocks in bytes. These exclude driver and compositor allocations. Measure process working set, private commit and Windows GPU Process Memory counters separately. Check short toggles, a hide longer than two seconds and a show after the 30-second query cache expires.
+
+### Desktop pacing
+
+The default DX12 wheel path invalidates the client area after moving the viewport so a normal WM_PAINT can run without another Slint timer interval. The swapchain still uses vertical sync. Compare timestamp gaps between distinct lists captured from the same test window via Windows Graphics Capture, with the same refresh rate, DPI, input sequence and data. Use an isolated database. Record the capture rate and inter-frame gaps separately from render callback durations.
+
+Screenshot helper lives outside the repo in `.meta/crequency/arpeggio/capture_window.ps1` (Windows `PrintWindow` can be flaky; use flag 0 or a fresh capture if black).
+
+## What is implemented
+
+Content: `clipboard`, `hotkey`, `platform`, `tray`, settings, i18n, syntax highlight, image detail, file thumbnail, emoji skin tones, diagnostics ZIP, update check, single instance, window drag / position.
+
+## Removed in this branch
+
+Old Go/Wails sources (`app.go`, `main.go`, `internal/`, `frontend/`, `wails.json`, `assets/`, `scripts/`, `build/`), replaced by `src/` + `ui/` and Rust Windows CI (`.github/workflows/build.yml`). Historical release notes stay under `changelog/`.
+
+## Limitations / next
+
+Windows-only. CI builds a NSIS installer; no download/replace update; no macOS/Linux platform layer.
+
+## NSIS installer
+
+NSIS 3.x (tested with 3.13, Unicode makensis) is required. `MultiUser.nsh` is not used; elevation is handled explicitly (see below).
 
 ```powershell
-pwsh -File scripts/dev.ps1 -MemoryLimitMB 2000
+Set-Location installer
+makensis /V3 /DAPP_VERSION=0.3.0 arpeggio.nsi
+# -> ..\Arpeggio_0.3.0_windows_x64-setup.exe
 ```
 
-## 本地日志
+CI (`.github/workflows/build.yml`) runs the same `makensis /DAPP_VERSION=$env:VERSION arpeggio.nsi` from `installer/`, so the artifact name stays `Arpeggio_<version>_windows_x64-setup.exe`. `APP_VERSION` is the tag version (Cargo.toml / Cargo.lock); the script default is `0.3.0`. `OUTFILE` overrides the path. The non-test 0.2.1 build measured 10,313,134 bytes (~9.83 MiB with the 22.7 MB release exe), 6 installer pages + 2 uninstall pages, 7 language tables.
 
-`.dev/`（已在 `.gitignore`）：
+### Flow and localization
 
-- `buildwatch.log` / `buildwatch.err.log` —— Vite 构建输出
+1. `.onInit` shows the standard MUI language dialog (`MUI_LANGDLL_DISPLAY` with `MUI_LANGDLL_ALWAYSSHOW`) before any page. The LangDLL list is overridden once to show 简体中文, English, 日本語, 한국어, Français, Deutsch, Español in that order; all seven are inserted with `MUI_LANGUAGE`. `English` is inserted first: when no dialog is shown (silent install) NSIS matches the system language against the seven and falls back to the first inserted language (English) when the system language is not among them. The last choice is stored in `HKCU\Software\Arpeggio\Installer\Language` and used to preselect the dialog next time (MUI's `MUI_LANGDLL_SAVELANGUAGE` writes it on install). Because no language exists before the choice, the LangDLL dialog title/prompt itself stays MUI's default English ("Installer Language" / "Please select a language."); the list shows native language names.
+2. **Installation Type** (`Page custom`): `User Installation` or `Global Installation`. Both NSIS registry scopes are checked at `.onInit` (HKCU and HKLM; under `SetRegView 64` on x64), reading `InstallMode` plus `InstallLocation` / `UninstallString` and key presence as fallbacks:
+   - one existing scope → `$InstallMode` is forced to that scope, both radio buttons are disabled (the existing one stays selected) and the page shows the localized "already installed here" text with the installed path(s);
+   - both scopes already installed → both radios are disabled, the page lists both paths, and continuing uses the user scope (global is left in place); **Change installation type…** removes both before unlocking;
+   - while locked, `InstallTypePageLeave` deliberately does not read the disabled radios. After a successful Change the lock is cleared, the radio controls are enabled, the button is hidden, and the leave callback reads the newly selected radio as usual;
+   - **Change installation type…** is shown only while an existing NSIS installation is detected. It asks a localized Yes/No confirmation, closes a running instance if needed, runs the existing `Uninstall.exe /S` and waits while polling the uninstall registry until it is gone (plus the scope's exe/uninstaller files, 60 s timeout). A Global uninstaller started by a non-elevated installer raises its own UAC prompt; that path is handled by the same polling loop. On success the installer stays open, shows "removed — choose a type" and lets the user pick a scope and continue. Missing uninstaller, a failed/timed-out uninstall or a cancelled UAC prompt leaves the lock in place and lets the user retry. User data in `%APPDATA%\Arpeggio` is not touched by the uninstaller.
+   - Uninstall file removal is retried: the uninstaller deletes the three known files and calls RMDir, then if any of them still exists sleeps 250 ms and retries up to 40 times (10 s). This covers a scanner/indexer briefly holding a just-written exe (observed during review: a `Delete` of `Uninstall.exe` intermittently failed, leaving the folder and making Change wait for a file that would never disappear). Once the uninstall registry value, `Arpeggio.exe` and `install-scope.txt` are gone, `WaitForUninstallGone` also checks whether only `Uninstall.exe` remains; it then tries to delete that leftover itself and RMDir before reporting success (the uninstaller has already passed its delete stage at that point).
+3. **Running Arpeggio**: before leaving Installation Type and again at the start of the install section (the latter also covers the elevated relaunch, which skips the type page) the installer looks for the app's main window through `FindWindow("Window Class", "Arpeggio")` — the same class/title the app's own single-instance code uses. If found, a localized Yes/No prompt (`AppRunningPrompt`) says it must be closed: Yes terminates exactly the PID that owns that window (`OpenProcess` + `TerminateProcess`) and waits up to 5 s for the window to disappear; No aborts the page leave / install. Failure to close shows `AppRunningCloseFailed`. In silent mode (`/S`) there is no MessageBox: the instance is closed automatically and a failure aborts with a non-zero exit code instead. The uninstaller runs the same check in `un.onInit` **after** its elevation logic, so Change-triggered uninstalls, direct `Uninstall.exe` runs and silent uninstalls behave the same way.
+4. **Welcome** (skipped only in the elevated relaunch), **Additional options** (three checkboxes: Start menu default ON, desktop default OFF, auto-start default OFF), Directory, InstFiles, Finish. Uninstaller: confirm, instfiles.
+5. Optional-section state lives in `$OptStartMenu` / `$OptDesktop` / `$OptAutoStart`; defaults are set in `.onInit` before the dialog, the options page only writes the checkbox state back on leave. The main section is `SectionIn RO`, so unticking options can never cancel the install.
 
-## 图标与品牌资源
+All custom UI strings are `LangString` definitions: 26 names × 7 languages = 182 lines (InstallType*, InstalledHere, InstallTypeChange*, AppRunning*, Legacy*, Options*, Option*, ElevationFailed*). Built-in page/button text comes from NSIS's own translated language files (`MUI_LANGUAGE`). Add a string in one language → add all seven; English must always exist. A quick sanity check:
 
-所有图标都由 `build/` 下的三份 SVG 生成，不再手工改位图：
+```js
+// paste into a JS REPL with the .nsi text in t
+const ids = new Map();
+for (const m of t.matchAll(/^LangString\s+(\S+)\s+${LANG_(\w+)\}/gm)) (ids.get(m[1]) ?? ids.set(m[1], new Set()).get(m[1])).add(m[2]);
+for (const [id, langs] of ids) if (langs.size !== 7) console.log('incomplete', id, [...langs]);
+```
 
-| SVG | 用途 |
-|---|---|
-| `build/arpeggio-logo.svg` | 完整标志：蓝色圆角方块 + 三枚上行的连桁音符 |
-| `build/arpeggio-mark.svg` | 纯剪影（无底板），用于 macOS 模板图 / 灰色托盘 |
-| `build/arpeggio-mark-small.svg` | 小尺寸简化版（两枚音符），用于 ≤32px 的图标帧 |
+### Scope, elevation, registry
 
-改完 SVG 后重新生成全部位图：
+- `RequestExecutionLevel user` — the installer never auto-elevates. On leaving Installation Type, `Global Installation` checks `shell32::IsUserAnAdmin`; if not elevated it runs `ExecShell "runas" "$EXEPATH" "/arpeggio-elevated=1 /arpeggio-lang=$LANGUAGE"` and `Quit`. The elevated instance parses those switches, skips the language dialog and the type page (`$RelaunchFromUser`), keeps `$InstallMode=global`, skips **Welcome** via `MUI_PAGE_CUSTOMFUNCTION_PRE`, and continues at the options page. `ExecShell` errors (e.g. UAC cancelled) show `$(ElevationFailed)` and `Abort` on the page leave so the installer stays open. User installs never relaunch. If the process is already elevated, Global simply continues.
+- Defaults: User `$LOCALAPPDATA\Programs\Arpeggio`; Global `$PROGRAMFILES64\Arpeggio` on x64 (`${RunningX64}`) else `$PROGRAMFILES\Arpeggio`. Same-scope upgrades read the previous `InstallLocation` from that scope's uninstall key and reuse it. After a successful Change the old install keys are gone, so `ApplyInstallMode` falls back to the default path for the newly chosen scope.
+- `$INSTDIR\install-scope.txt` contains `user` or `global`. The uninstaller reads it in `un.onInit` to pick `SetShellVarContext current|all`, the registry root and shortcuts. Fallback if missing: `HKLM ...\Uninstall\Arpeggio\InstallLocation == $INSTDIR` → global, else user.
+- Registry (64-bit view via `SetRegView 64` on x64): User → `HKCU\Software\Arpeggio` (InstallDir, InstallMode) and `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Arpeggio` (DisplayName, DisplayVersion, Publisher, InstallLocation, DisplayIcon, UninstallString, QuietUninstallString, InstallMode, NoModify, NoRepair). Global → the same values under `HKLM\Software\Arpeggio` and `HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall\Arpeggio`.
+- Shortcuts: User → current-user `$SMPROGRAMS\Arpeggio\{Arpeggio,Uninstall Arpeggio}.lnk` and `$DESKTOP\Arpeggio.lnk`; Global → the all-users equivalents. Unchecked options delete only this scope's shortcuts (desktop deletion is skipped while the other scope still has an installation, because the desktop is shared).
+- Uninstaller elevation: the uninstaller inherits `RequestExecutionLevel user`. For Global, `un.onInit` reads the scope and, when not elevated, runs `ExecShell "runas" "$INSTDIR\Uninstall.exe" "/arpeggio-elevated=1"` (plus ` /S` when started with `/S`) then `Quit`; a process that already has `/arpeggio-elevated=1` but is still not elevated shows `$(ElevationFailedUninstall)` and quits instead of looping. User uninstall needs no rights.
+- Existing-install lock replaces the old other-scope warning. A legacy Go/Wails install (`HKLM\...\Uninstall\DynesshelyArpeggio`, fallback WOW6432Node/HKCU, fallback `$PROGRAMFILES64\Dynesshely\Arpeggio\Arpeggio.exe`) still gets a warning only (`WarnLegacyInstall`). Upgrading from an older NSIS script may leave a shortcut file at `$SMPROGRAMS\Arpeggio.lnk`; the install section deletes that file before creating our `Arpeggio\` folder.
+
+### Startup entry (shared with the app)
+
+- The app's `apply_auto_start` writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value `Arpeggio` = `"<current exe>"`; `settings.autoStart` defaults to false.
+- Since this change the app also reads that value back at startup (`app.rs::auto_start_state_for_current_exe`): it updates `settings.auto_start` only when `RegGetValueW` succeeds or returns `ERROR_FILE_NOT_FOUND` (i.e. a definite yes/no) and the quoted path matches the current exe case-insensitively (ASCII); other registry errors leave the old settings untouched and do not save.
+- Installer: ticked → `WriteRegStr HKCU ...Run "Arpeggio" '"$INSTDIR\Arpeggio.exe"'` — the same quoted form, in **both** scopes. Unticked → remove only when the current value equals the quoted current exe, or (same-scope upgrade that moved the directory) the quoted exe under the previous `InstallLocation`. Never touches a value pointing at another installation. Uninstall removes the value only when it equals `"$INSTDIR\Arpeggio.exe"`.
+- Global deliberately writes HKCU Run, not HKLM: the app's own toggle only handles HKCU, and `InstallMode` Global autostart then means the Windows account that approved/ran the installer (with normal same-account UAC consent this is the installing user). HKLM Run would require app-side elevation-aware writing and would strand an entry the app cannot remove. This is the documented, minimal compatible choice.
+
+### Testing in isolation (no real install)
+
+`TEST_MODE` is compile-time only. It maps registry writes to `HKCU\Software\ArpeggioInstallerTest\{User,Global}\...` (`Shared\Run`, `Shared\InstallerLanguage`), `$INSTDIR` to `<TEST_ROOT>\user\Programs\Arpeggio` or `<TEST_ROOT>\global\Program Files\Arpeggio`, shortcuts to `<TEST_ROOT>\<mode>\Desktop` / `Start Menu\Programs` through `$DesktopDir` / `$StartMenuDir` (the builtin `$DESKTOP`/`$SMPROGRAMS` are read-only, hence the variables), disables the elevation relaunch and legacy detection, and enables the silent switches `/mode=user|global`, `/startmenu=0|1`, `/desktop=0|1`, `/autostart=0|1` (plus `/lang=<LCID>`). `TEST_MODE` also uses a distinct window class/title (`ArpeggioInstallerTest Window Class` / `ArpeggioInstallerTest`) for the running-instance check, instead of the production `Window Class` / `Arpeggio`, so a test run can never detect or terminate a real running Arpeggio instance. TEST_MODE-only switches: `/test-ignore-lock=1` (allows seeding a dual-scope state by ignoring the lock), `/test-change-to=user|global` (drives the same Change core silently: uninstall existing scope(s), then install the chosen one), `/test-wait-ms=<ms>` (shorten the uninstall wait for timeout tests). Evidence files written into `TEST_ROOT`: `last-install.txt` (now also `existing_user/global`, `existing_mode`, `locked`, recorded `InstallMode` values, `ui_radios_enabled`, `ui_change_visible`), `last-uninstall.txt`, `lang-probe-<LCID>.txt` (two lines: the existing fields plus a second line for the new strings, UTF-16LE via `FileWriteUTF16LE`) and `last-change.txt`.
 
 ```powershell
-python scripts/gen-icons.py          # 需要 Inkscape 1.x（默认 C:\Program Files\Inkscape）
-python scripts/gen-icons.py --check  # 只校验产物是否存在且尺寸正确
+$meta = 'D:\Projects\.meta\crequency\arpeggio\installer-flow-v2'
+Set-Location installer
+makensis /V3 /DAPP_VERSION=0.3.0 /DTEST_MODE=1 /DOUTFILE="$meta\Arpeggio_0.3.0_test-setup.exe" arpeggio.nsi
+& "$meta\test-installer.ps1"   # 283 checks, exit 0 = all passed
 ```
 
-产物（全部入库，构建时直接使用）：
+NSIS runs the uninstaller from a temp copy (`%TEMP%\~nsuN.tmp\Un.exe`), so the launched `Uninstall.exe` exits before deletion finishes; the harness waits for the scope's uninstall registry key and directory to disappear (and logs `POLLTIMEOUT` with leftovers on timeout). Change invocations in the harness use a 90 s watchdog because the product's internal wait is 60 s; other installs keep 30 s.
 
-| 文件 | 用途 |
-|---|---|
-| `build/appicon.png` (1024) | Wails 应用图标源 |
-| `build/appicon.src.png` (512) | macOS 彩色图标缩放源 |
-| `build/windows/icon.ico` (16–256) | Windows exe 图标 |
-| `frontend/public/appicon.png` (512) | 关于页图标 |
-| `assets/images/icon.png` (512) | README 图标 |
-| `internal/tray/icons/tray.png` (512) / `tray.ico` (16–256) | Windows 托盘 |
-| `internal/tray/icons/tray-color.png` (44) | macOS 菜单栏（彩色） |
-| `internal/tray/icons/tray-gray.png` / `tray-gray.ico` | 灰色托盘风格 |
-| `internal/tray/icons/tray-template.png` (44) | macOS 模板图（黑色剪影，系统自动反色） |
+The harness only touches `TEST_ROOT` and `HKCU\Software\ArpeggioInstallerTest`; it never runs the non-test installer or the legacy uninstaller. Besides the previous coverage (three default flags, all options on, upgrade to defaults, Start menu off, Global test scope, dual-scope ordering, all seven languages resolving their LangStrings at runtime, uninstall cleanup), it checks: user/global/both lock detection (including that `/mode=` cannot override a lock and that both radios would be disabled with Change visible), Change user→global, global→user, both→user, Change failure with a missing uninstaller then a successful retry, Change timeout via a no-op uninstaller and `/test-wait-ms=1500`, and silent auto-close of a fake main window during install, uninstaller and Change (a watchdog fails the check instead of hanging if a MessageBox appeared in silent mode). Before/after snapshots of the real HKCU/HKLM Arpeggio keys, the Run value, the real install directories, the legacy paths and the real main-window state must be unchanged. The test window helper (`fake-arpeggio-window.exe`) and no-op uninstaller (`fake-noop-uninstaller.exe`) are compiled from their `.cs` files in `installer-flow-v2`. Clean up test state afterwards with `Remove-Item -Recurse 'HKCU:\Software\ArpeggioInstallerTest'` and delete `TEST_ROOT\sandbox` (and `TEST_ROOT\evidence` for the copied logs). `TEST_MODE` builds warn that `CheckAdmin`/`un.CheckAdmin` are unreferenced (expected). The normal build compiles without warnings.
 
-> Emoji 资源同理：`frontend/src/assets/emoji-svg/`（2989 个 SVG）与
-> `frontend/src/assets/emoji-sprite/`（6 张 webp + `build-meta.json`）都是**入库产物**，
-> 构建时直接使用，不依赖任何外部下载。
-
-## 已知待办
-
-- 2988 个 emoji SVG 目前作为独立 ES 模块参与构建（生产构建时会打成 sprite）。
-  它**不是**本次内存问题的原因，但迁移到 `public/` 可进一步缩短构建时间。
-- 若未来升级到已修复该问题的 wails 版本，可恢复 `frontend:dev:watcher: "npm run dev"`
-  以获得真正的 HMR（升级后请重新跑一次内存对照再切换）。
-
-## 已知故障：窗口白屏（devserver 端口 34115 被占）
-
-`wails dev` 的窗口通过 `http://localhost:34115` 加载页面，而这个端口由应用进程
-自己绑定。若上一个开发实例/残留进程还没释放端口，新实例会出现：
-
-```
-ERR | listen tcp 127.0.0.1:34115: bind: Only one usage of each socket address
-```
-
-现象是**窗口一片空白**（看起来像前端编译失败，其实前端没问题）。
-
-处理：<kbd>Ctrl</kbd>+<kbd>C</kbd> 退出后重跑脚本——`scripts/dev.ps1` 现在会在启动前
-清理残留的 `Arpeggio-dev.exe` 与 `wails dev` 进程（只清开发实例，绝不动正在运行的
-安装版 `Arpeggio.exe`）。仍然失败时确认没有别的程序占用 34115：
-
-```powershell
-Get-NetTCPConnection -LocalPort 34115 | Select-Object OwningProcess
-```
+Not covered by automated tests (manual acceptance; this repo does not simulate mouse/keyboard input): visually inspecting the language dialog order/preselect, actual page layout/disabled-radio rendering for all 7 languages, human click-through of the Yes/No confirmations and UAC consent/cancel paths, and the real Start menu/desktop/auto-start results on a real account. The real installer was not run against the existing installation.

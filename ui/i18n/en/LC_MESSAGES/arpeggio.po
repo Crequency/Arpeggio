@@ -1,0 +1,370 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: en\n"
+
+msgid "Arpeggio · 剪切板管理"
+msgstr "Arpeggio · Clipboard Manager"
+
+msgid "显示主面板"
+msgstr "Show main panel"
+
+msgid "打开设置"
+msgstr "Open settings"
+
+msgid "退出"
+msgstr "Quit"
+
+msgid "暂无历史记录"
+msgstr "No clipboard history"
+
+msgid "Tab/←→ 切换 · ↑↓ 选择 · 空格 预览 · Enter 粘贴 · Esc 关闭"
+msgstr "Tab/←→ Switch category · ↑↓ Select · Space Preview · Enter Paste · Esc Close"
+
+msgid "搜索表情符号..."
+msgstr "Search emoji..."
+
+msgid "搜索..."
+msgstr "Search..."
+
+msgid "全部"
+msgstr "All"
+
+msgid "收藏"
+msgstr "Favorite"
+
+msgid "文本"
+msgstr "Text"
+
+msgid "图片"
+msgstr "Image"
+
+msgid "文件"
+msgstr "File"
+
+msgid "链接"
+msgstr "Link"
+
+msgid "代码"
+msgstr "Code"
+
+msgid "加载中..."
+msgstr "Loading..."
+
+msgid "复制一些内容试试吧"
+msgstr "Try copying something!"
+
+msgid "没有匹配的表情"
+msgstr "No matching emoji"
+
+msgid "单击 复制 · 双击 粘贴"
+msgstr "Click to copy · Double-click to paste"
+
+msgid "设置"
+msgstr "Settings"
+
+msgid "通用"
+msgstr "General"
+
+msgid "剪贴板"
+msgstr "Clipboard"
+
+msgid "快捷键"
+msgstr "Shortcuts"
+
+msgid "数据管理"
+msgstr "Data"
+
+msgid "扩展功能"
+msgstr "Extensions"
+
+msgid "关于"
+msgstr "About"
+
+msgid "应用设置"
+msgstr "App settings"
+
+msgid "登录时启动"
+msgstr "Launch at login"
+
+msgid "静默启动"
+msgstr "Silent start"
+
+msgid "显示菜单栏图标"
+msgstr "Show menu bar icon"
+
+msgid "显示任务栏图标"
+msgstr "Show taskbar icon"
+
+msgid "外观设置"
+msgstr "Appearance"
+
+msgid "语言"
+msgstr "Language"
+
+msgid "简体中文"
+msgstr "简体中文"
+
+msgid "繁體中文"
+msgstr "繁體中文"
+
+msgid "主题"
+msgstr "Theme"
+
+msgid "深色"
+msgstr "Dark"
+
+msgid "浅色"
+msgstr "Light"
+
+msgid "菜单栏图标风格"
+msgstr "Tray icon style"
+
+msgid "彩色"
+msgstr "Color"
+
+msgid "灰色"
+msgstr "Gray"
+
+msgid "更新设置"
+msgstr "Updates"
+
+msgid "自动检查更新"
+msgstr "Auto check for updates"
+
+msgid "即将推出"
+msgstr "Coming soon"
+
+msgid "内容设置"
+msgstr "Content"
+
+msgid "自动粘贴"
+msgstr "Auto paste"
+
+msgid "单击"
+msgstr "Single click"
+
+msgid "双击"
+msgstr "Double click"
+
+msgid "窗口设置"
+msgstr "Window"
+
+msgid "窗口位置"
+msgstr "Window position"
+
+msgid "跟随鼠标"
+msgstr "Follow mouse"
+
+msgid "记住位置"
+msgstr "Remember position"
+
+msgid "居中显示"
+msgstr "Center"
+
+msgid "激活时回到顶部"
+msgstr "Scroll to top on show"
+
+msgid "激活时切换至全部分组"
+msgstr "Reset filter on show"
+
+msgid "激活时清空搜索栏"
+msgstr "Clear search on show"
+
+msgid "快捷键设置"
+msgstr "Shortcuts"
+
+msgid "呼出/隐藏面板"
+msgstr "Toggle panel"
+
+msgid "请按下快捷键…"
+msgstr "Press a hotkey…"
+
+msgid "切换分类"
+msgstr "Switch category"
+
+msgid "启用切换分类快捷键"
+msgstr "Enable category shortcut keys"
+
+msgid "应用内快捷键"
+msgstr "In-app shortcuts"
+
+msgid "仅在面板内生效，不参与全局注册，无需开关。"
+msgstr "Active only while the panel is focused; not registered globally."
+
+msgid "Tab / ← →：切换分类　　↑ ↓：选择条目　　Enter：粘贴所选"
+msgstr "Tab / ← →: switch category    ↑ ↓: select item    Enter: paste selection"
+
+msgid "Space：预览详情　　Esc：关闭面板　　Delete：删除选中"
+msgstr "Space: preview details    Esc: close panel    Delete: delete selection"
+
+msgid "数据安全"
+msgstr "Data security"
+
+msgid "所有文本内容使用 AES-256-GCM 加密存储，密钥保存在系统密钥环中。"
+msgstr "All text content is encrypted with AES-256-GCM and the key is stored in the system keyring."
+
+msgid "数据目录"
+msgstr "Data directory"
+
+msgid "存储设置"
+msgstr "Storage"
+
+msgid "最大保留条数"
+msgstr "Max items"
+
+msgid "0=不限制"
+msgstr "0 = unlimited"
+
+msgid "最大保留天数"
+msgstr "Max days"
+
+msgid "导入导出"
+msgstr "Import / Export"
+
+msgid "导出数据（JSON，不含图片二进制）"
+msgstr "Export data (JSON, no image binaries)"
+
+msgid "导出 JSON"
+msgstr "Export JSON"
+
+msgid "导入数据"
+msgstr "Import data"
+
+msgid "清空非收藏历史"
+msgstr "Clear non-favorite history"
+
+msgid "启用 Emoji 功能"
+msgstr "Enable Emoji"
+
+msgid "显示完整表情库（物品/旗帜 + 肤色）"
+msgstr "Show full emoji library (objects/flags + skin tones)"
+
+msgid "关闭 Emoji 功能后隐藏 Emoji 入口并释放相关数据；完整表情库切换后立即生效。"
+msgstr "Disabling Emoji hides the entry and releases its data; the full-library setting takes effect immediately."
+
+msgid "跨平台剪切板管理工具"
+msgstr "Cross-platform clipboard manager"
+
+msgid "技术栈"
+msgstr "Tech stack"
+
+msgid "官网"
+msgstr "Website"
+
+msgid "开源协议"
+msgstr "License"
+
+msgid "Apache-2.0（Slint 授权待迁移）"
+msgstr "Apache-2.0 (Slint license pending)"
+
+msgid "保存设置"
+msgstr "Save settings"
+
+msgid "更改会立即保存并生效（热键切换立即重新注册）。"
+msgstr "Changes are saved immediately (hotkey switches re-register right away)."
+
+msgid "详情"
+msgstr "Details"
+
+msgid "批量删除"
+msgstr "Batch delete"
+
+msgid "粘贴"
+msgstr "Paste"
+
+msgid "复制"
+msgstr "Copy"
+
+msgid "查看详情"
+msgstr "View details"
+
+msgid "备注"
+msgstr "Note"
+
+msgid "取消收藏"
+msgstr "Remove favorite"
+
+msgid "保存图片"
+msgstr "Save image"
+
+msgid "在资源管理器中显示"
+msgstr "Show in Explorer"
+
+msgid "在浏览器中打开"
+msgstr "Open in browser"
+
+msgid "删除"
+msgstr "Delete"
+
+msgid "确认操作"
+msgstr "Confirm"
+
+msgid "取消"
+msgstr "Cancel"
+
+msgid "确定"
+msgstr "OK"
+
+msgid "保存"
+msgstr "Save"
+
+msgid "已选 {} 条 | {} 条记录"
+msgstr "{} selected | {} records"
+
+msgid "{} 条记录"
+msgstr "{} records"
+msgid "置顶"
+msgstr "Pin"
+
+msgid "取消置顶"
+msgstr "Unpin"
+msgid "导出诊断包"
+msgstr "Export diagnostics"
+msgid "尚未检查"
+msgstr "Not checked"
+msgid "检查更新"
+msgstr "Check for updates"
+msgid "正在检查…"
+msgstr "Checking…"
+msgid "下载"
+msgstr "Download"
+
+msgid "修饰键（Ctrl / Shift / Alt / Cmd）+ 任意键"
+msgstr "Modifier (Ctrl / Shift / Alt / Cmd) + any key"
+
+msgid "在面板内或全局按下，可快速切换到对应分类（即使应用未聚焦也生效）。"
+msgstr "Press in-panel or globally to jump to the corresponding category (works even when unfocused)."
+
+msgid "仅在面板获得焦点时生效，不会与其它软件的全局快捷键冲突。"
+msgstr "Active only when the panel is focused. They never conflict with global hotkeys from other apps."
+
+msgid "上下选择"
+msgstr "Move selection"
+
+msgid "预览 / 查看详情"
+msgstr "Preview / view detail"
+
+msgid "专属操作（图片：保存 / 文件：在文件夹中显示 / 链接：浏览器打开）"
+msgstr "Primary action (image: save / file: reveal in folder / link: open in browser)"
+
+msgid "粘贴选中项"
+msgstr "Paste selected"
+
+msgid "删除选中项"
+msgstr "Delete selected"
+
+msgid "关闭面板 / 退出详情"
+msgstr "Close panel / exit detail"
+
+msgid "包含运行日志与系统信息，用于排查问题。"
+msgstr "Includes runtime logs and system information for troubleshooting."
+
+msgid "Mica 云母材质"
+msgstr "Mica material"
+
+msgid "Mica 强度"
+msgstr "Mica strength"
+
+msgid "强度："
+msgstr "Strength: "

@@ -1,41 +1,20 @@
-# Go
-/build/bin/
+# Rust / cargo
+/target/
 *.exe
-*.test
-*.out
-coverage.out
-coverage.html
+*.pdb
+*.log
 
-# Frontend
-frontend/node_modules/
-frontend/dist/
-
-# Wails
-frontend/wailsjs/
-# wails 本地生成的 package.json 指纹，每台机器不同，不入库
-frontend/package.json.md5
-# NSIS 构建时由 wails 内嵌模板重新生成（含版本号字面量），不入库
-build/windows/installer/wails_tools.nsh
+# Local data / dev
+.dev/
+.arpeggio/
+/tmp/
+.tmp/
 
 # IDE
 .vscode/
 .idea/
 .DS_Store
 
-# Logs
-*.log
-
-# Local data
-.arpeggio/
-
-# Temp
-/tmp/
-.tmp/
-
-# 本地开发日志（scripts/dev.ps1 输出）
-.dev/
-
-# 诊断用临时备份
+# diagnostic temp backups
 *.bak-hmr
 *.bak-diag
-
