@@ -4,6 +4,7 @@
 
 | 版本 | 说明 |
 |---|---|
+| v0.4.1 | [changelog/release_notes_v0.4.1.md](./changelog/release_notes_v0.4.1.md) |
 | v0.4.0 | [changelog/release_notes_v0.4.0.md](./changelog/release_notes_v0.4.0.md) |
 | v0.3.0 | [changelog/release_notes_v0.3.0.md](./changelog/release_notes_v0.3.0.md) |
 | v0.2.1 | [changelog/release_notes_v0.2.1.md](./changelog/release_notes_v0.2.1.md) |
