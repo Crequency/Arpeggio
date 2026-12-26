@@ -593,6 +593,25 @@ pub fn apply_window_chrome(hwnd: isize) {
     if hwnd == 0 || MICA_FRAME_CLIENT_ONLY.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
+    set_window_chrome(hwnd);
+}
+
+/// show 后稍晚重新设置 1px frame margin。captionless 样式下，DWM 的 Mica backdrop
+/// 不会在首帧随 DwmExtendFrameIntoClientArea(-1) 一起生效；窗口显示后约 0.6–1.0s
+/// 内把 margin 改为 1px 会触发它重新计算（调用过早或过晚都会被忽略）。
+pub fn refresh_mica_frame(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    set_window_chrome(hwnd);
+    MICA_FRAME_REFRESHED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn mica_frame_refreshed() -> bool {
+    MICA_FRAME_REFRESHED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn set_window_chrome(hwnd: isize) {
     unsafe {
         let corner: i32 = 2; // DWMWCP_ROUND
         let _ = windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
@@ -716,6 +735,9 @@ pub fn apply_mica(hwnd: isize, enabled: bool, dark: bool) -> bool {
 }
 
 static MICA_FRAME_CLIENT_ONLY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+/// 首显示后那一次 Mica frame margin 刷新是否已执行；窗口在 timer 前被隐藏时不置位。
+static MICA_FRAME_REFRESHED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 static MICA_LAST_DARK: std::sync::atomic::AtomicI8 = std::sync::atomic::AtomicI8::new(-1);
 static MICA_SUBCLASS_INSTALLED: std::sync::atomic::AtomicBool =
