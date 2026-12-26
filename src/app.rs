@@ -2731,12 +2731,6 @@ fn hide_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     schedule_hidden_cleanup(ui, scroll_top);
 }
 
-thread_local! {
-    /// 只有最新一次 show() 的 Mica 刷新 timer 才允许执行（隐藏后在 800ms 内再次显示时，
-    /// 旧的 timer 必须作废，以免过早调用 DwmExtendFrame 反而让 DWM 忽略 backdrop）。
-    static MICA_REFRESH_GEN: Cell<u64> = const { Cell::new(0) };
-}
-
 fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let _span = crate::perf::span("show");
     hover_trail_cancel(ui);
@@ -3000,27 +2994,6 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
         }
     }
     let _ = scroll_top;
-    // captionless 的 Mica 在首屏显示后需要一次额外的 frame margin 刷新，DWM 才会重算
-    // backdrop；必须等窗口真正显示后的生效窗口（约 0.6–1.0s）再调用，过早会被忽略。
-    // 若窗口在 timer 触发前已隐藏，则保持未刷新状态，下次显示再就绪。
-    if mica && ui.get_mica_active() && !platform::mica_frame_refreshed() {
-        let weak = ui.as_weak();
-        let gen = MICA_REFRESH_GEN.with(|cell| {
-            let gen = cell.get().wrapping_add(1);
-            cell.set(gen);
-            gen
-        });
-        slint::Timer::single_shot(Duration::from_millis(800), move || {
-            if MICA_REFRESH_GEN.with(Cell::get) != gen {
-                return; // a newer show() superseded this timer
-            }
-            if let Some(ui) = weak.upgrade() {
-                if ui.window().is_visible() && ui.get_mica_active() {
-                    platform::refresh_mica_frame(platform::our_window());
-                }
-            }
-        });
-    }
 }
 
 fn toggle_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {

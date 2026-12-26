@@ -5,8 +5,7 @@ use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::{
-    AttachThreadInput, GetCurrentThread, GetCurrentThreadId, SetThreadPriority,
-    THREAD_PRIORITY_BELOW_NORMAL,
+    GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{keybd_event, GetAsyncKeyState, VK_LBUTTON};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -147,19 +146,11 @@ pub fn activate_window(hwnd: isize) {
     }
     let h = hwnd as HWND;
     unsafe {
-        let fg = GetForegroundWindow();
-        let cur = GetCurrentThreadId();
-        let mut fg_tid = 0u32;
-        if !fg.is_null() {
-            fg_tid = GetWindowThreadProcessId(fg, std::ptr::null_mut());
-        }
-        let attached = fg_tid != 0 && fg_tid != cur && AttachThreadInput(cur, fg_tid, 1) != 0;
+        // 保持输入队列独立。临时 AttachThreadInput 后，即使前台 HWND 正确，
+        // 面板也可能收不到下一次 WM_ACTIVATE，导致失焦隐藏和材质状态失步。
         ShowWindow(h, SW_SHOW);
         BringWindowToTop(h);
         SetForegroundWindow(h);
-        if attached {
-            AttachThreadInput(cur, fg_tid, 0);
-        }
     }
 }
 
@@ -593,25 +584,6 @@ pub fn apply_window_chrome(hwnd: isize) {
     if hwnd == 0 || MICA_FRAME_CLIENT_ONLY.load(std::sync::atomic::Ordering::Relaxed) {
         return;
     }
-    set_window_chrome(hwnd);
-}
-
-/// show 后稍晚重新设置 1px frame margin。captionless 样式下，DWM 的 Mica backdrop
-/// 不会在首帧随 DwmExtendFrameIntoClientArea(-1) 一起生效；窗口显示后约 0.6–1.0s
-/// 内把 margin 改为 1px 会触发它重新计算（调用过早或过晚都会被忽略）。
-pub fn refresh_mica_frame(hwnd: isize) {
-    if hwnd == 0 {
-        return;
-    }
-    set_window_chrome(hwnd);
-    MICA_FRAME_REFRESHED.store(true, std::sync::atomic::Ordering::Relaxed);
-}
-
-pub fn mica_frame_refreshed() -> bool {
-    MICA_FRAME_REFRESHED.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-fn set_window_chrome(hwnd: isize) {
     unsafe {
         let corner: i32 = 2; // DWMWCP_ROUND
         let _ = windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute(
@@ -649,7 +621,10 @@ pub fn apply_mica(hwnd: isize, enabled: bool, dark: bool) -> bool {
     if hwnd == 0 {
         return false;
     }
-    use windows_sys::Win32::Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmExtendFrameIntoClientArea, DwmSetWindowAttribute, DWMNCRP_ENABLED,
+        DWMWA_NCRENDERING_POLICY,
+    };
     install_mica_subclass(hwnd as HWND);
     unsafe {
         let dark_mode: i32 = if dark { 1 } else { 0 };
@@ -727,6 +702,18 @@ pub fn apply_mica(hwnd: isize, enabled: bool, dark: bool) -> bool {
         } else {
             MICA_FRAME_CLIENT_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
             set_mica_captionless(hwnd as HWND);
+            // 默认 DWMNCRP_USEWINDOWSTYLE 依赖已被清除的窗口样式。显式保留
+            // DWM 非客户区渲染，让 Mica 随激活状态更新；按钮仍由样式守卫移除。
+            let policy = DWMNCRP_ENABLED;
+            let hr = DwmSetWindowAttribute(
+                hwnd as HWND,
+                DWMWA_NCRENDERING_POLICY as u32,
+                (&policy as *const i32).cast(),
+                std::mem::size_of_val(&policy) as u32,
+            );
+            if hr < 0 {
+                crate::logging::error(&format!("DWM non-client rendering policy failed: {hr:#x}"));
+            }
             let _ = DwmExtendFrameIntoClientArea(hwnd as HWND, &margins);
             refresh_window_frame(hwnd as HWND);
         }
@@ -736,15 +723,11 @@ pub fn apply_mica(hwnd: isize, enabled: bool, dark: bool) -> bool {
 
 static MICA_FRAME_CLIENT_ONLY: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
-/// 首显示后那一次 Mica frame margin 刷新是否已执行；窗口在 timer 前被隐藏时不置位。
-static MICA_FRAME_REFRESHED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
 static MICA_LAST_DARK: std::sync::atomic::AtomicI8 = std::sync::atomic::AtomicI8::new(-1);
 static MICA_SUBCLASS_INSTALLED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// 扩展 DWM 云母到客户区后，系统会按非客户区规则画一套原生右上角 caption buttons。
-/// 返回 0 清掉整个非客户区，只保留 Slint 自绘的标题栏。
+/// 客户区占满窗口。WM_NCACTIVATE 保留默认处理，让 DWM 正常更新材质。
 unsafe extern "system" fn mica_nc_subclass(
     hwnd: HWND,
     umsg: u32,
@@ -753,25 +736,11 @@ unsafe extern "system" fn mica_nc_subclass(
     _uidsubclass: usize,
     _dwrefdata: usize,
 ) -> windows_sys::Win32::Foundation::LRESULT {
-    if MICA_FRAME_CLIENT_ONLY.load(std::sync::atomic::Ordering::Relaxed) {
-        if umsg == 0x0083 /* WM_NCCALCSIZE */ && wparam != 0 {
-            return 0;
-        }
-        if umsg == 0x0086
-        /* WM_NCACTIVATE */
-        {
-            // 正确修法：wParam 原样传递（DWM 收到真实 active/inactive 状态），
-            // lParam=-1 告诉 DefWindowProc 只更新状态、不重画非客户区标题栏。
-            let result = windows_sys::Win32::UI::Shell::DefSubclassProc(hwnd, umsg, wparam, -1);
-            // lParam=-1 不重画非客户区；主动刷新一次客户区，让 DWM 应用新的 Mica 状态。
-            windows_sys::Win32::Graphics::Gdi::RedrawWindow(
-                hwnd,
-                std::ptr::null(),
-                std::ptr::null_mut(),
-                0x0001 | 0x0100 | 0x0080,
-            );
-            return result;
-        }
+    if umsg == windows_sys::Win32::UI::WindowsAndMessaging::WM_NCCALCSIZE
+        && wparam != 0
+        && MICA_FRAME_CLIENT_ONLY.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        return 0;
     }
     windows_sys::Win32::UI::Shell::DefSubclassProc(hwnd, umsg, wparam, lparam)
 }
