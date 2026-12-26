@@ -26,7 +26,7 @@ Unicode true
   !define APP_NAME "Arpeggio"
 !endif
 !ifndef APP_VERSION
-  !define APP_VERSION "0.4.0"
+  !define APP_VERSION "0.4.1"
 !endif
 !ifndef APP_EXE
   !define APP_EXE "..\target\release\arpeggio.exe"

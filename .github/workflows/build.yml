@@ -111,5 +111,5 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $tag = $env:GITHUB_REF.Substring(10) # keep the leading v: release tag is v0.4.0, VERSION is 0.4.0
+          $tag = $env:GITHUB_REF.Substring(10) # keep the leading v: release tag is v0.4.1, VERSION is 0.4.1
           gh release upload $tag "Arpeggio_${env:VERSION}_windows_x64-portable.zip" "Arpeggio_${env:VERSION}_windows_x64-setup.exe" --clobber
