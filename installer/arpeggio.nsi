@@ -49,7 +49,7 @@ Unicode true
 ; ---------------------------------------------------------------------------
 !ifdef TEST_MODE
   !ifndef TEST_ROOT
-    !define TEST_ROOT "D:\Projects\.meta\crequency\arpeggio\installer-flow-v2\sandbox"
+    !define TEST_ROOT "$TEMP\ArpeggioInstallerTest\sandbox"
   !endif
   !define REG_USER_PREFIX "Software\ArpeggioInstallerTest\User\"
   !define REG_GLOBAL_PREFIX "Software\ArpeggioInstallerTest\Global\"

@@ -18,10 +18,10 @@ Always keep CPU usage low: use `-j 4` and BelowNormal priority for long builds.
 
 ## Data isolation
 
-Never point tests at `%APPDATA%\Arpeggio`. Copy it to a root under `.meta` and set:
+Never point tests at `%APPDATA%\Arpeggio`. Copy it to an isolated temporary directory and set:
 
 ```powershell
-$env:ARPEGGIO_DATA_DIR = 'D:\Projects\.meta\crequency\arpeggio\testdata-rs'
+$env:ARPEGGIO_DATA_DIR = (Join-Path $env:TEMP 'arpeggio-testdata')
 $env:ARPEGGIO_NO_AUTOHIDE = '1'
 .\target\debug\arpeggio.exe
 ```
@@ -31,11 +31,11 @@ The Windows DEK is read from Credential Manager target `arpeggio:dek` (the key u
 ## Self-test
 
 ```powershell
-$env:ARPEGGIO_DATA_DIR = '...\testdata-rs'
+$env:ARPEGGIO_DATA_DIR = (Join-Path $env:TEMP 'arpeggio-testdata')
 & .\target\release\arpeggio.exe --selftest
 ```
 
-Expected tail: `content_ok=200 content_fail=0` and `total=1075 listed=200` on the copied production DB.
+Expected tail: `content_ok=200 content_fail=0` when run against a populated test database; listed counts depend on the data.
 
 ## Development/visual hooks
 
@@ -75,7 +75,7 @@ Check `hidden_release` in the timing trace and `gpu_memory` in the diagnostic lo
 
 The default DX12 wheel path invalidates the client area after moving the viewport so a normal WM_PAINT can run without another Slint timer interval. The swapchain still uses vertical sync. Compare timestamp gaps between distinct lists captured from the same test window via Windows Graphics Capture, with the same refresh rate, DPI, input sequence and data. Use an isolated database. Record the capture rate and inter-frame gaps separately from render callback durations.
 
-Screenshot helper lives outside the repo in `.meta/crequency/arpeggio/capture_window.ps1` (Windows `PrintWindow` can be flaky; use flag 0 or a fresh capture if black).
+Use a separate `PrintWindow` helper for screenshots (not shipped in this repository; Windows `PrintWindow` can be flaky, so use flag 0 or a fresh capture if black).
 
 ## What is implemented
 
@@ -145,7 +145,7 @@ for (const [id, langs] of ids) if (langs.size !== 7) console.log('incomplete', i
 `TEST_MODE` is compile-time only. It maps registry writes to `HKCU\Software\ArpeggioInstallerTest\{User,Global}\...` (`Shared\Run`, `Shared\InstallerLanguage`), `$INSTDIR` to `<TEST_ROOT>\user\Programs\Arpeggio` or `<TEST_ROOT>\global\Program Files\Arpeggio`, shortcuts to `<TEST_ROOT>\<mode>\Desktop` / `Start Menu\Programs` through `$DesktopDir` / `$StartMenuDir` (the builtin `$DESKTOP`/`$SMPROGRAMS` are read-only, hence the variables), disables the elevation relaunch and legacy detection, and enables the silent switches `/mode=user|global`, `/startmenu=0|1`, `/desktop=0|1`, `/autostart=0|1` (plus `/lang=<LCID>`). `TEST_MODE` also uses a distinct window class/title (`ArpeggioInstallerTest Window Class` / `ArpeggioInstallerTest`) for the running-instance check, instead of the production `Window Class` / `Arpeggio`, so a test run can never detect or terminate a real running Arpeggio instance. TEST_MODE-only switches: `/test-ignore-lock=1` (allows seeding a dual-scope state by ignoring the lock), `/test-change-to=user|global` (drives the same Change core silently: uninstall existing scope(s), then install the chosen one), `/test-wait-ms=<ms>` (shorten the uninstall wait for timeout tests). Evidence files written into `TEST_ROOT`: `last-install.txt` (now also `existing_user/global`, `existing_mode`, `locked`, recorded `InstallMode` values, `ui_radios_enabled`, `ui_change_visible`), `last-uninstall.txt`, `lang-probe-<LCID>.txt` (two lines: the existing fields plus a second line for the new strings, UTF-16LE via `FileWriteUTF16LE`) and `last-change.txt`.
 
 ```powershell
-$meta = 'D:\Projects\.meta\crequency\arpeggio\installer-flow-v2'
+$meta = Join-Path $env:TEMP 'arpeggio-installer-test'
 Set-Location installer
 makensis /V3 /DAPP_VERSION=0.4.1 /DTEST_MODE=1 /DOUTFILE="$meta\Arpeggio_0.4.1_test-setup.exe" arpeggio.nsi
 & "$meta\test-installer.ps1"   # 283 checks, exit 0 = all passed
@@ -153,6 +153,6 @@ makensis /V3 /DAPP_VERSION=0.4.1 /DTEST_MODE=1 /DOUTFILE="$meta\Arpeggio_0.4.1_t
 
 NSIS runs the uninstaller from a temp copy (`%TEMP%\~nsuN.tmp\Un.exe`), so the launched `Uninstall.exe` exits before deletion finishes; the harness waits for the scope's uninstall registry key and directory to disappear (and logs `POLLTIMEOUT` with leftovers on timeout). Change invocations in the harness use a 90 s watchdog because the product's internal wait is 60 s; other installs keep 30 s.
 
-The harness only touches `TEST_ROOT` and `HKCU\Software\ArpeggioInstallerTest`; it never runs the non-test installer or the legacy uninstaller. Besides the previous coverage (three default flags, all options on, upgrade to defaults, Start menu off, Global test scope, dual-scope ordering, all seven languages resolving their LangStrings at runtime, uninstall cleanup), it checks: user/global/both lock detection (including that `/mode=` cannot override a lock and that both radios would be disabled with Change visible), Change user→global, global→user, both→user, Change failure with a missing uninstaller then a successful retry, Change timeout via a no-op uninstaller and `/test-wait-ms=1500`, and silent auto-close of a fake main window during install, uninstaller and Change (a watchdog fails the check instead of hanging if a MessageBox appeared in silent mode). Before/after snapshots of the real HKCU/HKLM Arpeggio keys, the Run value, the real install directories, the legacy paths and the real main-window state must be unchanged. The test window helper (`fake-arpeggio-window.exe`) and no-op uninstaller (`fake-noop-uninstaller.exe`) are compiled from their `.cs` files in `installer-flow-v2`. Clean up test state afterwards with `Remove-Item -Recurse 'HKCU:\Software\ArpeggioInstallerTest'` and delete `TEST_ROOT\sandbox` (and `TEST_ROOT\evidence` for the copied logs). `TEST_MODE` builds warn that `CheckAdmin`/`un.CheckAdmin` are unreferenced (expected). The normal build compiles without warnings.
+The harness only touches `TEST_ROOT` and `HKCU\Software\ArpeggioInstallerTest`; it never runs the non-test installer or the legacy uninstaller. Besides the previous coverage (three default flags, all options on, upgrade to defaults, Start menu off, Global test scope, dual-scope ordering, all seven languages resolving their LangStrings at runtime, uninstall cleanup), it checks: user/global/both lock detection (including that `/mode=` cannot override a lock and that both radios would be disabled with Change visible), Change user→global, global→user, both→user, Change failure with a missing uninstaller then a successful retry, Change timeout via a no-op uninstaller and `/test-wait-ms=1500`, and silent auto-close of a fake main window during install, uninstaller and Change (a watchdog fails the check instead of hanging if a MessageBox appeared in silent mode). Before/after snapshots of the real HKCU/HKLM Arpeggio keys, the Run value, the real install directories, the legacy paths and the real main-window state must be unchanged. The test window helper (`fake-arpeggio-window.exe`) and no-op uninstaller (`fake-noop-uninstaller.exe`) are compiled from their `.cs` files in the local test harness. Clean up test state afterwards with `Remove-Item -Recurse 'HKCU:\Software\ArpeggioInstallerTest'` and delete `TEST_ROOT\sandbox` (and `TEST_ROOT\evidence` for the copied logs). `TEST_MODE` builds warn that `CheckAdmin`/`un.CheckAdmin` are unreferenced (expected). The normal build compiles without warnings.
 
 Not covered by automated tests (manual acceptance; this repo does not simulate mouse/keyboard input): visually inspecting the language dialog order/preselect, actual page layout/disabled-radio rendering for all 7 languages, human click-through of the Yes/No confirmations and UAC consent/cancel paths, and the real Start menu/desktop/auto-start results on a real account. The real installer was not run against the existing installation.
