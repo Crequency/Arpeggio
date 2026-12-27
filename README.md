@@ -1,9 +1,3 @@
-<!-- languages:start · node scripts/gen-readme-assets.mjs -->
-<p align="center">
-  <a href="#arpeggio"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/readme/languages/zh-active-dark.svg"><img src="./assets/readme/languages/zh-active-light.svg" alt="简体中文" height="32"></picture></a>
-  <a href="./README.en.md"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/readme/languages/en-inactive-dark.svg"><img src="./assets/readme/languages/en-inactive-light.svg" alt="English" height="32"></picture></a>
-</p>
-<!-- languages:end -->
 <p align="center">
   <img src="./assets/brand/banner-zh.png" width="100%" alt="Arpeggio 横幅海报：深蓝紫色的玻璃剪贴板卡片上方悬浮着青蓝紫渐变的三连音符，左侧是 Arpeggio 字标和“复制过的，都在这里。”">
 </p>
@@ -11,6 +5,13 @@
 <h1 align="center">Arpeggio</h1>
 
 <p align="center">轻量的 Windows 剪贴板历史管理工具，使用 Rust + Slint 原生构建。</p>
+
+<!-- languages:start · node scripts/gen-readme-assets.mjs -->
+<p align="center">
+  <a href="#arpeggio"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/readme/languages/zh-active-dark.svg"><img src="./assets/readme/languages/zh-active-light.svg" alt="简体中文" height="32"></picture></a>
+  <a href="./README.en.md"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/readme/languages/en-inactive-dark.svg"><img src="./assets/readme/languages/en-inactive-light.svg" alt="English" height="32"></picture></a>
+</p>
+<!-- languages:end -->
 
 <!-- badges:start · node scripts/gen-readme-assets.mjs -->
 <p align="center">

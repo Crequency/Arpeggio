@@ -1,9 +1,3 @@
-<!-- languages:start · node scripts/gen-readme-assets.mjs -->
-<p align="center">
-  <a href="./README.md"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/readme/languages/zh-inactive-dark.svg"><img src="./assets/readme/languages/zh-inactive-light.svg" alt="简体中文" height="32"></picture></a>
-  <a href="#arpeggio"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/readme/languages/en-active-dark.svg"><img src="./assets/readme/languages/en-active-light.svg" alt="English" height="32"></picture></a>
-</p>
-<!-- languages:end -->
 <p align="center">
   <img src="./assets/brand/banner-en.png" width="100%" alt="Arpeggio banner: a dark blue-violet glass stack of clipboard cards under a glowing cyan-blue-violet three-note motif, with the Arpeggio wordmark and the line “Everything you copy, in tune.”">
 </p>
@@ -11,6 +5,13 @@
 <h1 align="center">Arpeggio</h1>
 
 <p align="center">A lightweight Windows clipboard history manager, built natively with Rust + Slint.</p>
+
+<!-- languages:start · node scripts/gen-readme-assets.mjs -->
+<p align="center">
+  <a href="./README.md"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/readme/languages/zh-inactive-dark.svg"><img src="./assets/readme/languages/zh-inactive-light.svg" alt="简体中文" height="32"></picture></a>
+  <a href="#arpeggio"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/readme/languages/en-active-dark.svg"><img src="./assets/readme/languages/en-active-light.svg" alt="English" height="32"></picture></a>
+</p>
+<!-- languages:end -->
 
 <!-- badges:start · node scripts/gen-readme-assets.mjs -->
 <p align="center">

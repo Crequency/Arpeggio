@@ -146,6 +146,17 @@ function upsertBlock(raw, start, end, block, fallbackRegex, label) {
   return replaced;
 }
 
+// The language switcher belongs just above the badges (not above the banner).
+// Remove any previous block, normalize surrounding blank lines and reinsert it.
+function placeLanguageBeforeBadges(raw, block) {
+  const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const without = raw.replace(new RegExp(`${escape(LANG_START)}[\\s\\S]*?${escape(LANG_END)}\\r?\\n*`), "");
+  const badgeAt = without.indexOf(BADGE_START);
+  if (badgeAt < 0) throw new Error("badges block not found; cannot place language switcher");
+  const before = without.slice(0, badgeAt).replace(/\r?\n+$/, "");
+  return `${before}\n\n${block}\n\n${without.slice(badgeAt)}`;
+}
+
 const nextReadmes = new Map();
 for (const r of READMES) {
   let text = await readFile(join(root, r.file), "utf8");
@@ -153,6 +164,7 @@ for (const r of READMES) {
   text = upsertBlock(text, LANG_START, LANG_END, languageBlock(r.lang), legacyLanguage, "language");
   const legacyBadges = /<p align="center">\r?\n  <a href="https:\/\/github\.com\/Crequency\/Arpeggio\/releases\/latest"><img src="https:\/\/img\.shields\.io\/badge\/Version-[\s\S]*?<\/p>/;
   text = upsertBlock(text, BADGE_START, BADGE_END, badgeBlock(), legacyBadges, "badges");
+  text = placeLanguageBeforeBadges(text, languageBlock(r.lang));
   nextReadmes.set(r.file, text);
 }
 
