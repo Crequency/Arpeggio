@@ -1,5 +1,9 @@
-[中文](./README.md) | English
-
+<!-- languages:start · node scripts/gen-readme-assets.mjs -->
+<p align="center">
+  <a href="./README.md"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/readme/languages/zh-inactive-dark.svg"><img src="./assets/readme/languages/zh-inactive-light.svg" alt="简体中文" height="32"></picture></a>
+  <a href="#arpeggio"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/readme/languages/en-active-dark.svg"><img src="./assets/readme/languages/en-active-light.svg" alt="English" height="32"></picture></a>
+</p>
+<!-- languages:end -->
 <p align="center">
   <img src="./assets/brand/banner-en.png" width="100%" alt="Arpeggio banner: a dark blue-violet glass stack of clipboard cards under a glowing cyan-blue-violet three-note motif, with the Arpeggio wordmark and the line “Everything you copy, in tune.”">
 </p>
@@ -8,13 +12,15 @@
 
 <p align="center">A lightweight Windows clipboard history manager, built natively with Rust + Slint.</p>
 
+<!-- badges:start · node scripts/gen-readme-assets.mjs -->
 <p align="center">
-  <a href="https://github.com/Crequency/Arpeggio/releases/latest"><img src="https://img.shields.io/badge/Version-v0.4.1-0d8fa3?style=flat-square&labelColor=0d1226" alt="Version v0.4.1"></a>
-  <img src="https://img.shields.io/badge/Rust-stable-b86b3d?style=flat-square&labelColor=0d1226" alt="Rust stable">
-  <img src="https://img.shields.io/badge/Slint-1.19.1-4f5bd5?style=flat-square&labelColor=0d1226" alt="Slint 1.19.1">
-  <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-1f5fd0?style=flat-square&labelColor=0d1226" alt="Windows 10/11 x64">
-  <img src="https://img.shields.io/badge/License-Apache--2.0-6d4fd0?style=flat-square&labelColor=0d1226" alt="License Apache-2.0">
+  <a href="https://github.com/Crequency/Arpeggio/releases/latest"><img src="./assets/readme/badges/version.svg" alt="Version v0.4.1" height="22"></a>
+  <img src="./assets/readme/badges/rust.svg" alt="Rust stable" height="22">
+  <img src="./assets/readme/badges/slint.svg" alt="Slint 1.19.1" height="22">
+  <img src="./assets/readme/badges/windows.svg" alt="Windows 10/11 x64" height="22">
+  <img src="./assets/readme/badges/license.svg" alt="License Apache-2.0" height="22">
 </p>
+<!-- badges:end -->
 
 <p align="center">Copy it, find it, paste it: text, images, links, code and files — all kept in one encrypted history on your own PC.</p>
 
@@ -122,7 +128,7 @@ CI builds the NSIS installer on `v*` tags and uploads it to the Release; a local
 - `src/`: `app.rs`, `storage.rs`, `crypto.rs`, `clipboard.rs`, `hotkey.rs`, `platform.rs`, `highlight.rs`, `i18n.rs`, `diagnostics.rs`, `config.rs`, and more.
 - `ui/`: `app.slint`, `icons/*.svg`, `emoji-data.json`, `i18n/{zh,zh-TW,en}/LC_MESSAGES/arpeggio.po`, `assets/` app icons.
 - `installer/`: NSIS script `arpeggio.nsi`; `.github/workflows/build.yml`: Windows x64 build, portable ZIP and tag Release upload.
-- `assets/brand/`: README banner SVG sources, PNGs and the generator (see the [brand README](./assets/brand/README.md)); `changelog/`: historical release notes (including the old Wails releases).
+- `assets/brand/`: README banner SVG sources, PNGs and the generator (see the [brand README](./assets/brand/README.md)); `assets/readme/`: local language-switch buttons and status badges (see [README assets](./assets/readme/README.md)); `changelog/`: historical release notes (including the old Wails releases).
 
 `main` is the Rust + Slint edition. The old Go/Wails sources were removed; they remain available in git history and the early `changelog/` entries.
 

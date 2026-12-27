@@ -1,5 +1,9 @@
-中文 | [English](./README.en.md)
-
+<!-- languages:start · node scripts/gen-readme-assets.mjs -->
+<p align="center">
+  <a href="#arpeggio"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/readme/languages/zh-active-dark.svg"><img src="./assets/readme/languages/zh-active-light.svg" alt="简体中文" height="32"></picture></a>
+  <a href="./README.en.md"><picture><source media="(prefers-color-scheme: dark)" srcset="./assets/readme/languages/en-inactive-dark.svg"><img src="./assets/readme/languages/en-inactive-light.svg" alt="English" height="32"></picture></a>
+</p>
+<!-- languages:end -->
 <p align="center">
   <img src="./assets/brand/banner-zh.png" width="100%" alt="Arpeggio 横幅海报：深蓝紫色的玻璃剪贴板卡片上方悬浮着青蓝紫渐变的三连音符，左侧是 Arpeggio 字标和“复制过的，都在这里。”">
 </p>
@@ -8,13 +12,15 @@
 
 <p align="center">轻量的 Windows 剪贴板历史管理工具，使用 Rust + Slint 原生构建。</p>
 
+<!-- badges:start · node scripts/gen-readme-assets.mjs -->
 <p align="center">
-  <a href="https://github.com/Crequency/Arpeggio/releases/latest"><img src="https://img.shields.io/badge/Version-v0.4.1-0d8fa3?style=flat-square&labelColor=0d1226" alt="Version v0.4.1"></a>
-  <img src="https://img.shields.io/badge/Rust-stable-b86b3d?style=flat-square&labelColor=0d1226" alt="Rust stable">
-  <img src="https://img.shields.io/badge/Slint-1.19.1-4f5bd5?style=flat-square&labelColor=0d1226" alt="Slint 1.19.1">
-  <img src="https://img.shields.io/badge/Windows-10%2F11%20x64-1f5fd0?style=flat-square&labelColor=0d1226" alt="Windows 10/11 x64">
-  <img src="https://img.shields.io/badge/License-Apache--2.0-6d4fd0?style=flat-square&labelColor=0d1226" alt="License Apache-2.0">
+  <a href="https://github.com/Crequency/Arpeggio/releases/latest"><img src="./assets/readme/badges/version.svg" alt="Version v0.4.1" height="22"></a>
+  <img src="./assets/readme/badges/rust.svg" alt="Rust stable" height="22">
+  <img src="./assets/readme/badges/slint.svg" alt="Slint 1.19.1" height="22">
+  <img src="./assets/readme/badges/windows.svg" alt="Windows 10/11 x64" height="22">
+  <img src="./assets/readme/badges/license.svg" alt="License Apache-2.0" height="22">
 </p>
+<!-- badges:end -->
 
 <p align="center">复制即记，随手找回：文本、图片、链接、代码和文件，都收在本机的一份加密历史里。</p>
 
@@ -122,7 +128,7 @@ $env:ARPEGGIO_NO_AUTOHIDE = '1'
 - `src/`：`app.rs`、`storage.rs`、`crypto.rs`、`clipboard.rs`、`hotkey.rs`、`platform.rs`、`highlight.rs`、`i18n.rs`、`diagnostics.rs`、`config.rs` 等。
 - `ui/`：`app.slint`、`icons/*.svg`、`emoji-data.json`、`i18n/{zh,zh-TW,en}/LC_MESSAGES/arpeggio.po`、`assets/` 应用图标。
 - `installer/`：NSIS 脚本 `arpeggio.nsi`；`.github/workflows/build.yml`：Windows x64 构建、便携 ZIP 与 tag Release 上传。
-- `assets/brand/`：README banner 的 SVG 源文件、PNG 与生成脚本（见 [brand README](./assets/brand/README.md)）；`changelog/`：历史发布说明（含旧版 Wails 记录）。
+- `assets/brand/`：README banner 的 SVG 源文件、PNG 与生成脚本（见 [brand README](./assets/brand/README.md)）；`assets/readme/`：本地语言切换按钮与状态 badges（见 [README assets](./assets/readme/README.md)）；`changelog/`：历史发布说明（含旧版 Wails 记录）。
 
 当前 `main` 是 Rust + Slint 版；旧 Go/Wails 版源码已移除，仍可在 git 历史与 `changelog/` 的早期记录中查看。
 
