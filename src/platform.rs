@@ -16,6 +16,20 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_APPWINDOW, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU,
 };
 
+/// 在 `extern "system"` 回调里兜住 panic：unwind 越过非 unwind ABI 边界会直接 abort 进程，
+/// 所以自有逻辑一律经这里执行；Err 记日志后返回调用方给的默认 LRESULT。
+fn ffi_guard<R>(what: &str, fallback: R, f: impl FnOnce() -> R) -> R {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(value) => value,
+        Err(_) => {
+            crate::logging::error(&format!(
+                "panic caught at FFI boundary: {what} (continuing with fallback result)"
+            ));
+            fallback
+        }
+    }
+}
+
 /// Let the Windows heap manager decommit unused blocks after shader compilation.
 /// This does not evict live working-set pages or change process memory limits.
 pub fn release_unused_heap_pages() {
@@ -55,21 +69,27 @@ pub fn our_window() -> isize {
         return cached;
     }
     unsafe extern "system" fn cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let mut wpid: u32 = 0;
-        unsafe {
-            GetWindowThreadProcessId(hwnd, &mut wpid);
-        }
-        if wpid == std::process::id() {
-            let mut buf = [0u16; 64];
-            let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
-            if n > 0 && String::from_utf16_lossy(&buf[..n as usize]) == "Arpeggio" {
-                unsafe {
-                    *(lparam as *mut isize) = hwnd as isize;
-                }
-                return 0;
+        ffi_guard("our_window::cb", 1, || {
+            let mut wpid: u32 = 0;
+            unsafe {
+                GetWindowThreadProcessId(hwnd, &mut wpid);
             }
-        }
-        1
+            if wpid == std::process::id() {
+                let mut buf = [0u16; 64];
+                let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+                if n > 0 {
+                    // 防御：返回值夹紧到本地缓冲长度再切片。
+                    let n = (n as usize).min(buf.len());
+                    if String::from_utf16_lossy(&buf[..n]) == "Arpeggio" {
+                        unsafe {
+                            *(lparam as *mut isize) = hwnd as isize;
+                        }
+                        return 0;
+                    }
+                }
+            }
+            1
+        })
     }
     let mut found: isize = 0;
     unsafe {
@@ -80,25 +100,27 @@ pub fn our_window() -> isize {
     }
     // 退化：同 PID 可见窗口里面积最大的（通常是主窗口）
     unsafe extern "system" fn cb_area(hwnd: HWND, lparam: LPARAM) -> BOOL {
-        let mut wpid: u32 = 0;
-        unsafe {
-            GetWindowThreadProcessId(hwnd, &mut wpid);
-        }
-        if wpid == std::process::id() {
-            let mut r: RECT = unsafe { std::mem::zeroed() };
+        ffi_guard("our_window::cb_area", 1, || {
+            let mut wpid: u32 = 0;
             unsafe {
-                GetWindowRect(hwnd, &mut r);
+                GetWindowThreadProcessId(hwnd, &mut wpid);
             }
-            let area = (r.right - r.left) as i64 * (r.bottom - r.top) as i64;
-            let state = lparam as *mut (isize, i64);
-            if area > unsafe { (*state).1 } {
+            if wpid == std::process::id() {
+                let mut r: RECT = unsafe { std::mem::zeroed() };
                 unsafe {
-                    (*state).0 = hwnd as isize;
-                    (*state).1 = area;
+                    GetWindowRect(hwnd, &mut r);
+                }
+                let area = (r.right - r.left) as i64 * (r.bottom - r.top) as i64;
+                let state = lparam as *mut (isize, i64);
+                if area > unsafe { (*state).1 } {
+                    unsafe {
+                        (*state).0 = hwnd as isize;
+                        (*state).1 = area;
+                    }
                 }
             }
-        }
-        1
+            1
+        })
     }
     let mut state: (isize, i64) = (0, 0);
     unsafe {
@@ -444,10 +466,12 @@ pub fn destroy_owner_window() {
 }
 
 thread_local! {
-    static ACTIVATION:std::cell::RefCell<Option<Box<dyn Fn(bool)>>> = const {std::cell::RefCell::new(None)};
+    static ACTIVATION: std::cell::RefCell<Option<std::rc::Rc<dyn Fn(bool)>>> =
+        const { std::cell::RefCell::new(None) };
 }
 pub fn on_activation(f: impl Fn(bool) + 'static) {
-    ACTIVATION.with(|cb| *cb.borrow_mut() = Some(Box::new(f)));
+    // 存 Rc：派发时先 clone 再释放 RefCell 借用，避免持借用调用用户回调时重入 panic。
+    ACTIVATION.with(|cb| *cb.borrow_mut() = Some(std::rc::Rc::new(f)));
 }
 
 /// 在 WM_STYLECHANGING 里抹掉 tool window / app window 位：winit 每次
@@ -464,51 +488,71 @@ unsafe extern "system" fn style_guard_subclass(
     _dwrefdata: usize,
 ) -> windows_sys::Win32::Foundation::LRESULT {
     use windows_sys::Win32::UI::WindowsAndMessaging::{WM_ACTIVATE, WM_NCDESTROY};
-    let _message = if crate::perf::enabled() {
-        match umsg {
-            0x0006 => Some(crate::perf::span("wm_activate")),
-            0x0007 => Some(crate::perf::span("wm_setfocus")),
-            0x0018 => Some(crate::perf::span("wm_show")),
-            0x0086 => Some(crate::perf::span("wm_ncactivate")),
-            0x0281 => Some(crate::perf::span("wm_ime_context")),
-            0x0047 => Some(crate::perf::span("wm_position")),
-            _ => None,
-        }
-    } else {
-        None
-    };
-    if umsg == WM_ACTIVATE && ACTIVATION.with(|cb| cb.borrow().is_some()) {
-        let active = wparam & 0xffff != 0;
-        let _ = slint::invoke_from_event_loop(move || {
-            ACTIVATION.with(|cb| {
-                if let Some(f) = cb.borrow().as_ref() {
-                    f(active);
+    // 自有逻辑整体兜 panic：panic 越过 extern "system" 边界会 abort 整个进程。
+    let _ = ffi_guard("style_guard_subclass", (), || {
+        let _message = if crate::perf::enabled() {
+            match umsg {
+                0x0006 => Some(crate::perf::span("wm_activate")),
+                0x0007 => Some(crate::perf::span("wm_setfocus")),
+                0x0018 => Some(crate::perf::span("wm_show")),
+                0x0086 => Some(crate::perf::span("wm_ncactivate")),
+                0x0281 => Some(crate::perf::span("wm_ime_context")),
+                0x0047 => Some(crate::perf::span("wm_position")),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if umsg == WM_ACTIVATE {
+            // 只判断“有没有回调”，不在这里执行；try_borrow 防重入。
+            let has_cb =
+                ACTIVATION.with(|cb| cb.try_borrow().map(|b| b.is_some()).unwrap_or(false));
+            if has_cb {
+                let active = wparam & 0xffff != 0;
+                let dispatched = slint::invoke_from_event_loop(move || {
+                    // 先 clone Rc 并释放 RefCell 借用，再调用户回调；回调 panic 也不能掀翻事件循环。
+                    let cb = ACTIVATION
+                        .with(|cb| cb.try_borrow().ok().and_then(|b| b.as_ref().cloned()));
+                    if let Some(f) = cb {
+                        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(active)))
+                            .is_err()
+                        {
+                            crate::logging::error(
+                            "activation callback panicked; ignored to keep the event loop alive",
+                        );
+                        }
+                    }
+                });
+                if let Err(e) = dispatched {
+                    crate::logging::error(&format!(
+                        "activation dispatch to event loop failed: {e}"
+                    ));
                 }
-            })
-        });
-    }
-    if umsg == WM_NCDESTROY {
-        for cached in [&STYLE_GUARD_HWND, &WHEEL_SUBCLASS_HWND] {
-            let _ = cached.compare_exchange(
-                hwnd as isize,
-                0,
-                std::sync::atomic::Ordering::Relaxed,
-                std::sync::atomic::Ordering::Relaxed,
-            );
-        }
-    }
-    if umsg == WM_STYLECHANGING_MSG {
-        let ss = lparam as *mut STYLESTRUCT;
-        if !ss.is_null() {
-            if wparam as i32 == GWL_EXSTYLE {
-                (*ss).styleNew = sanitize_exstyle((*ss).styleNew as isize) as u32;
-            } else if wparam as i32 == GWL_STYLE
-                && MICA_FRAME_CLIENT_ONLY.load(std::sync::atomic::Ordering::Relaxed)
-            {
-                (*ss).styleNew = sanitize_window_style((*ss).styleNew as isize) as u32;
             }
         }
-    }
+        if umsg == WM_NCDESTROY {
+            for cached in [&STYLE_GUARD_HWND, &WHEEL_SUBCLASS_HWND] {
+                let _ = cached.compare_exchange(
+                    hwnd as isize,
+                    0,
+                    std::sync::atomic::Ordering::Relaxed,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+            }
+        }
+        if umsg == WM_STYLECHANGING_MSG {
+            let ss = lparam as *mut STYLESTRUCT;
+            if !ss.is_null() {
+                if wparam as i32 == GWL_EXSTYLE {
+                    (*ss).styleNew = sanitize_exstyle((*ss).styleNew as isize) as u32;
+                } else if wparam as i32 == GWL_STYLE
+                    && MICA_FRAME_CLIENT_ONLY.load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    (*ss).styleNew = sanitize_window_style((*ss).styleNew as isize) as u32;
+                }
+            }
+        }
+    });
     windows_sys::Win32::UI::Shell::DefSubclassProc(hwnd, umsg, wparam, lparam)
 }
 
@@ -736,25 +780,38 @@ unsafe extern "system" fn mica_nc_subclass(
     _uidsubclass: usize,
     _dwrefdata: usize,
 ) -> windows_sys::Win32::Foundation::LRESULT {
-    if umsg == windows_sys::Win32::UI::WindowsAndMessaging::WM_NCCALCSIZE
-        && wparam != 0
-        && MICA_FRAME_CLIENT_ONLY.load(std::sync::atomic::Ordering::Relaxed)
-    {
+    let client_only = ffi_guard("mica_nc_subclass", false, || {
+        umsg == windows_sys::Win32::UI::WindowsAndMessaging::WM_NCCALCSIZE
+            && wparam != 0
+            && MICA_FRAME_CLIENT_ONLY.load(std::sync::atomic::Ordering::Relaxed)
+    });
+    if client_only {
         return 0;
     }
     windows_sys::Win32::UI::Shell::DefSubclassProc(hwnd, umsg, wparam, lparam)
 }
 
 fn install_mica_subclass(hwnd: HWND) {
-    if !MICA_SUBCLASS_INSTALLED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-        unsafe {
-            windows_sys::Win32::UI::Shell::SetWindowSubclass(
-                hwnd,
-                Some(mica_nc_subclass),
-                0x4D494341,
-                0,
-            );
-        }
+    if MICA_SUBCLASS_INSTALLED.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let ok = unsafe {
+        windows_sys::Win32::UI::Shell::SetWindowSubclass(
+            hwnd,
+            Some(mica_nc_subclass),
+            0x4D494341,
+            0,
+        )
+    };
+    if ok != 0 {
+        MICA_SUBCLASS_INSTALLED.store(true, std::sync::atomic::Ordering::SeqCst);
+    } else {
+        // 安装失败不能先把标志置位，否则之后永不重试且无日志。
+        crate::logging::error(&format!(
+            "mica subclass install failed: hwnd={} err={}",
+            hwnd as isize,
+            unsafe { windows_sys::Win32::Foundation::GetLastError() }
+        ));
     }
 }
 
@@ -863,7 +920,9 @@ pub struct WheelHook {
 }
 
 thread_local! {
-    static WHEEL_HOOK: std::cell::RefCell<Option<WheelHook>> = std::cell::RefCell::new(None);
+    // Rc：窗口过程里先 clone 再释放 RefCell 借用，之后才调外部回调（防重入 borrow_mut panic）。
+    static WHEEL_HOOK: std::cell::RefCell<Option<std::rc::Rc<WheelHook>>> =
+        std::cell::RefCell::new(None);
     /// 已接管、尚未被 App 取走的滚轮增量（wParam 尺度）。
     static WHEEL_DELTA_ACCUM: std::cell::Cell<i32> = std::cell::Cell::new(0);
     /// 是否已经投递过一次 wake：连续滚轮只为整段累计投递一次，避免事件风暴。
@@ -882,7 +941,7 @@ pub fn install_wheel_hook(hwnd: isize, hook: WheelHook) {
     if hwnd == 0 {
         return;
     }
-    WHEEL_HOOK.with(|cell| *cell.borrow_mut() = Some(hook));
+    WHEEL_HOOK.with(|cell| *cell.borrow_mut() = Some(std::rc::Rc::new(hook)));
     let installed = WHEEL_SUBCLASS_HWND.load(std::sync::atomic::Ordering::SeqCst);
     if installed == hwnd {
         return;
@@ -917,43 +976,64 @@ unsafe extern "system" fn wheel_subclass(
     _uidsubclass: usize,
     _dwrefdata: usize,
 ) -> windows_sys::Win32::Foundation::LRESULT {
-    if umsg == WM_MOUSEWHEEL_MSG {
-        let delta = wheel_delta_from_wparam(wparam);
-        if delta != 0 {
-            let (cw, ch) = client_size_of(hwnd);
-            let (cx, cy) = wheel_in_client(hwnd, lparam);
-            let intercept = WHEEL_HOOK.with(|cell| {
-                cell.borrow()
-                    .as_ref()
-                    .map(|hook| (hook.should_intercept)(cx, cy, cw, ch))
-                    .unwrap_or(false)
-            });
-            if intercept {
-                WHEEL_DELTA_ACCUM.with(|cell| cell.set(cell.get().saturating_add(delta)));
-                if !WHEEL_WAKE_PENDING.with(|cell| cell.replace(true)) {
-                    WHEEL_HOOK.with(|cell| {
-                        if let Some(hook) = cell.borrow().as_ref() {
-                            (hook.wake)();
+    // 自有逻辑整体兜 panic（含外部 hook 回调）；true = 这条消息已被接管/吞掉。
+    let intercepted = ffi_guard("wheel_subclass", false, || {
+        if umsg == WM_MOUSEWHEEL_MSG {
+            let delta = wheel_delta_from_wparam(wparam);
+            if delta != 0 {
+                let (cw, ch) = client_size_of(hwnd);
+                let (cx, cy) = wheel_in_client(hwnd, lparam);
+                // 先克隆 Rc、释放 RefCell 借用，再调外部回调；回调重入 install_wheel_hook 也不会 borrow_mut panic。
+                let hook = WHEEL_HOOK
+                    .with(|cell| cell.try_borrow().ok().and_then(|h| h.as_ref().cloned()));
+                let intercept = match hook.as_ref() {
+                    Some(hook) => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        (hook.should_intercept)(cx, cy, cw, ch)
+                    }))
+                    .unwrap_or_else(|_| {
+                        crate::logging::error("wheel should_intercept panicked; ignoring wheel");
+                        false
+                    }),
+                    None => false,
+                };
+                if intercept {
+                    WHEEL_DELTA_ACCUM.with(|cell| cell.set(cell.get().saturating_add(delta)));
+                    if !WHEEL_WAKE_PENDING.with(|cell| cell.replace(true)) {
+                        if let Some(hook) = hook.as_ref() {
+                            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                (hook.wake)()
+                            }))
+                            .is_err()
+                            {
+                                // latch 是在调用前置位的；wake panic 后要复位，否则后续滚轮
+                                // 事件永远认为已有一次待处理 wake 而不再投递。
+                                WHEEL_WAKE_PENDING.with(|cell| cell.set(false));
+                                crate::logging::error("wheel wake callback panicked");
+                            }
                         }
-                    });
+                    }
+                    return true;
                 }
-                // 吞掉这次滚轮：否则 Flickable 会按自己的瞬时/180ms 逻辑再滚一次。
-                return 0;
             }
         }
-    }
-    // Pointer samples no longer come from this subclass: they are collected in
-    // Slint's official winit window-event hook (on_winit_window_event) before
-    // Slint buffers CursorMoved. Keep only the abort conditions that must stay
-    // synchronous with the window message itself.
-    match umsg {
-        WM_SIZE_MSG if wparam == SIZE_MINIMIZED_ARG => {
-            pointer_abort_and_wake();
+        // Pointer samples no longer come from this subclass: they are collected in
+        // Slint's official winit window-event hook (on_winit_window_event) before
+        // Slint buffers CursorMoved. Keep only the abort conditions that must stay
+        // synchronous with the window message itself.
+        match umsg {
+            WM_SIZE_MSG if wparam == SIZE_MINIMIZED_ARG => {
+                pointer_abort_and_wake();
+            }
+            WM_SHOWWINDOW_MSG if wparam == 0 => {
+                pointer_abort_and_wake();
+            }
+            _ => {}
         }
-        WM_SHOWWINDOW_MSG if wparam == 0 => {
-            pointer_abort_and_wake();
-        }
-        _ => {}
+        false
+    });
+    if intercepted {
+        // 吞掉这次滚轮：否则 Flickable 会按自己的瞬时/180ms 逻辑再滚一次。
+        return 0;
     }
     windows_sys::Win32::UI::Shell::DefSubclassProc(hwnd, umsg, wparam, lparam)
 }
@@ -995,7 +1075,8 @@ pub fn pointer_sample_from_winit_position(x: f64, y: f64, t_ms: u32) -> PointerS
 /// `buffer_mouse_move` coalescing. Always return Propagate from the filter.
 pub fn pointer_trace_winit_event(event: &slint::winit_030::winit::event::WindowEvent) {
     use slint::winit_030::winit::event::WindowEvent;
-    match event {
+    // 从 Slint/winit 的事件分发同步进入：panic 不能往外冒，否则掀翻事件循环/可能跨 FFI。
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match event {
         WindowEvent::CursorMoved { position, .. } => {
             let t_ms =
                 unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetMessageTime() as u32 };
@@ -1022,6 +1103,10 @@ pub fn pointer_trace_winit_event(event: &slint::winit_030::winit::event::WindowE
             pointer_abort_and_wake()
         }
         _ => {}
+    }));
+    if result.is_err() {
+        POINTER_WAKE_PENDING.with(|c| c.set(false));
+        crate::logging::error("pointer_trace_winit_event panicked; dropping this event");
     }
 }
 
@@ -1029,7 +1114,7 @@ thread_local! {
     static POINTER_RING: std::cell::RefCell<std::collections::VecDeque<PointerSample>> =
         std::cell::RefCell::new(std::collections::VecDeque::new());
     static POINTER_INSIDE: std::cell::Cell<bool> = std::cell::Cell::new(false);
-    static POINTER_WAKE: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+    static POINTER_WAKE: std::cell::RefCell<Option<std::rc::Rc<dyn Fn()>>> =
         std::cell::RefCell::new(None);
     static POINTER_WAKE_PENDING: std::cell::Cell<bool> = std::cell::Cell::new(false);
     static POINTER_ABORT: std::cell::Cell<bool> = std::cell::Cell::new(false);
@@ -1038,7 +1123,7 @@ thread_local! {
 /// Installed by app.rs (same UI thread). The winit event filter only invokes it
 /// to post one event-loop wake; never call Slint APIs from the event filter.
 pub fn set_pointer_trace_wake(wake: Box<dyn Fn()>) {
-    POINTER_WAKE.with(|cell| *cell.borrow_mut() = Some(wake));
+    POINTER_WAKE.with(|cell| *cell.borrow_mut() = Some(std::rc::Rc::from(wake)));
 }
 
 /// Called after an echo cancellation / window hide / layout change: old raw
@@ -1079,11 +1164,16 @@ pub fn pointer_clock_ms() -> u32 {
 
 fn pointer_wake_once() {
     if !POINTER_WAKE_PENDING.with(|c| c.replace(true)) {
-        POINTER_WAKE.with(|cell| {
-            if let Some(wake) = cell.borrow().as_ref() {
-                wake();
+        // 先 clone Rc 释放借用再调回调；回调 panic 也不能掀翻事件循环/窗口过程。
+        let wake =
+            POINTER_WAKE.with(|cell| cell.try_borrow().ok().and_then(|w| w.as_ref().cloned()));
+        if let Some(wake) = wake {
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| wake())).is_err() {
+                // 与滚轮相同：wake panic 后复位 latch，避免之后指针事件不再被处理。
+                POINTER_WAKE_PENDING.with(|c| c.set(false));
+                crate::logging::error("pointer wake callback panicked");
             }
-        });
+        }
     }
 }
 

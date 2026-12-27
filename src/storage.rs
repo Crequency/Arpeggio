@@ -1,27 +1,74 @@
 use crate::crypto::Cipher;
 use crate::i18n;
-use anyhow::Result;
-use chrono::{DateTime, Local, SecondsFormat, Utc};
+use anyhow::{anyhow, Result};
+use chrono::{DateTime, Local, SecondsFormat, TimeDelta, Utc};
 use rusqlite::{params_from_iter, Connection, OptionalExtension};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+fn log_storage_error(context: &str, err: impl std::fmt::Display) {
+    let msg = format!("storage: {context}: {err}");
+    crate::logging::error(&msg);
+    eprintln!("{msg}");
+}
+
+fn temp_sibling_path(path: &Path, tag: &str) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    os.push(format!(".{tag}-{}-{nanos}", std::process::id()));
+    PathBuf::from(os)
+}
+
+fn write_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let tmp = temp_sibling_path(path, "tmp");
+    let result = (|| -> std::io::Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Best-effort cleanup of an image file and its thumbnail. Called only after
+/// the owning DB change has committed; failures are logged, never fail the caller.
 fn remove_image_with_thumb(path: &str) {
     if path.is_empty() {
         return;
     }
-    let _ = fs::remove_file(path);
-    let _ = fs::remove_file(Path::new(path).with_extension("thumb.png"));
+    let thumb = Path::new(path).with_extension("thumb.png");
+    for sidecar in [PathBuf::from(path), thumb] {
+        match fs::remove_file(&sidecar) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => log_storage_error(&format!("remove image sidecar {}", sidecar.display()), e),
+        }
+    }
 }
 
 fn write_thumb_sidecar(image_path: &Path, content: &[u8]) {
     if let Ok(img) = image::load_from_memory(content) {
         let small = img.thumbnail(280, 280).to_rgba8();
         if small.width() > 0 && small.height() > 0 {
-            let _ = small.save(image_path.with_extension("thumb.png"));
+            let target = image_path.with_extension("thumb.png");
+            if let Err(e) = small.save(&target) {
+                log_storage_error(&format!("save thumbnail {}", target.display()), e);
+            }
         }
     }
 }
@@ -93,7 +140,9 @@ const COLS: &str = "id,hash,type,preview,image_path,size,char_count,language,pin
 impl Repo {
     pub fn open(db_path: &Path, images: &Path, cipher: Cipher) -> Result<Self> {
         let conn = Connection::open(db_path)?;
-        let _ = conn.busy_timeout(Duration::from_millis(5000));
+        if let Err(e) = conn.busy_timeout(Duration::from_millis(5000)) {
+            log_storage_error("set sqlite busy_timeout", e);
+        }
         // 如果新库：创建与 Go 版兼容的 schema
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS clip_items (
@@ -197,29 +246,39 @@ impl Repo {
     }
 
     pub fn delete(&self, id: i64) -> Result<()> {
-        if let Some(it) = self.get_item(id)? {
-            remove_image_with_thumb(&it.image_path);
-        }
+        let image_path = match self.get_item(id)? {
+            Some(it) => it.image_path,
+            None => String::new(),
+        };
+        // Commit the DB deletion first. Only after it succeeds is it safe to
+        // unlink image files; the opposite order loses images if SQLite fails.
         self.conn
             .execute("DELETE FROM clip_items WHERE id=?1", [id])?;
+        remove_image_with_thumb(&image_path);
         Ok(())
     }
 
     pub fn clear_non_kept(&self) -> Result<usize> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT image_path FROM clip_items WHERE pinned = 0 AND favorite = 0")?;
-        let paths: Vec<String> = stmt
-            .query_map([], |r| r.get::<_, String>(0))?
-            .filter_map(Result::ok)
-            .collect();
-        for p in paths {
-            remove_image_with_thumb(&p);
-        }
-        let n = self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        let paths: Vec<String> = {
+            let mut stmt =
+                tx.prepare("SELECT image_path FROM clip_items WHERE pinned = 0 AND favorite = 0")?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            let mut out = Vec::new();
+            for row in rows {
+                // Propagate row errors before anything is deleted.
+                out.push(row?);
+            }
+            out
+        };
+        let n = tx.execute(
             "DELETE FROM clip_items WHERE pinned = 0 AND favorite = 0",
             [],
         )?;
+        tx.commit()?;
+        for p in &paths {
+            remove_image_with_thumb(p);
+        }
         Ok(n)
     }
 
@@ -275,21 +334,44 @@ impl Repo {
             )?;
             return Ok(self.get_item(id)?);
         }
+        let mut created_image: Option<PathBuf> = None;
         let (content_col, image_path): (Option<Vec<u8>>, String) = if kind == "image" {
             fs::create_dir_all(&self.images)?;
             let fp = self.images.join(format!("{hash}.png"));
-            fs::write(&fp, &content)?;
+            write_file_atomic(&fp, &content)?;
             write_thumb_sidecar(&fp, &content);
+            created_image = Some(fp.clone());
             (None, fp.to_string_lossy().to_string())
         } else if content.is_empty() {
             (None, String::new())
         } else {
             (Some(self.cipher.encrypt(&content)?), String::new())
         };
-        self.conn.execute(
+        let insert_result = self.conn.execute(
             "INSERT INTO clip_items (hash,type,content,preview,image_path,size,char_count,language,pinned,favorite,note,source_app,created_at,updated_at) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,0,0,'','',?9,?9)",
             rusqlite::params![hash, kind, content_col, preview, image_path, size, char_count, language, now],
-        )?;
+        );
+        if let Err(e) = insert_result {
+            // The row was not stored; do not leave the just-written image
+            // file behind as an orphan with no owning clip item. Re-query by
+            // hash first: a concurrent writer may have inserted the winning
+            // row and be using this same content-addressed file; in that case
+            // (or if the check itself fails) never unlink it.
+            if let Some(fp) = created_image {
+                let no_owner = matches!(
+                    self.conn
+                        .query_row("SELECT id FROM clip_items WHERE hash=?1", [&hash], |r| {
+                            r.get::<_, i64>(0)
+                        })
+                        .optional(),
+                    Ok(None)
+                );
+                if no_owner {
+                    remove_image_with_thumb(&fp.to_string_lossy());
+                }
+            }
+            return Err(e.into());
+        }
         let id = self.conn.last_insert_rowid();
         Ok(self.get_item(id)?)
     }
@@ -298,32 +380,50 @@ impl Repo {
     pub fn prune(&self, max_items: i64, max_days: i64) -> Result<usize> {
         let mut ids: Vec<i64> = Vec::new();
         if max_days > 0 {
-            let cutoff = (Local::now() - chrono::Duration::days(max_days))
-                .to_rfc3339_opts(SecondsFormat::Millis, true);
+            // TimeDelta::days and DateTime - TimeDelta both panic on overflow
+            // in chrono. Config values are clamped by Settings::load, but this
+            // API must also stay fail-safe for direct/legacy callers.
+            let cutoff = TimeDelta::try_days(max_days)
+                .and_then(|delta| Local::now().checked_sub_signed(delta))
+                .map(|dt| dt.to_rfc3339_opts(SecondsFormat::Millis, true))
+                .ok_or_else(|| anyhow!("prune: max_days out of supported range: {max_days}"))?;
             let mut stmt = self.conn.prepare(
                 "SELECT id FROM clip_items WHERE pinned=0 AND favorite=0 AND updated_at < ?1",
             )?;
-            let v: Vec<i64> = stmt
-                .query_map([&cutoff], |r| r.get(0))?
-                .filter_map(Result::ok)
-                .collect();
-            ids.extend(v);
+            let rows = stmt.query_map([&cutoff], |r| r.get::<_, i64>(0))?;
+            for row in rows {
+                ids.push(row?);
+            }
         }
         if max_items > 0 {
             let mut stmt = self.conn.prepare("SELECT id FROM clip_items WHERE pinned=0 AND favorite=0 ORDER BY updated_at DESC LIMIT -1 OFFSET ?1")?;
-            let v: Vec<i64> = stmt
-                .query_map([max_items], |r| r.get(0))?
-                .filter_map(Result::ok)
-                .collect();
-            ids.extend(v);
+            let rows = stmt.query_map([max_items], |r| r.get::<_, i64>(0))?;
+            for row in rows {
+                ids.push(row?);
+            }
         }
         ids.sort();
         ids.dedup();
-        let mut n = 0;
+        let mut candidates: Vec<(i64, String)> = Vec::new();
         for id in ids {
-            if self.delete(id).is_ok() {
-                n += 1;
+            if let Some(it) = self.get_item(id)? {
+                candidates.push((it.id, it.image_path));
             }
+        }
+        if candidates.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let mut deleted_paths: Vec<String> = Vec::new();
+        for (id, path) in candidates {
+            if tx.execute("DELETE FROM clip_items WHERE id=?1", [id])? > 0 {
+                deleted_paths.push(path);
+            }
+        }
+        tx.commit()?;
+        let n = deleted_paths.len();
+        for path in &deleted_paths {
+            remove_image_with_thumb(path);
         }
         Ok(n)
     }
@@ -486,6 +586,22 @@ pub fn meta_parts(it: &ClipItem) -> Vec<String> {
 mod tests {
     use super::*;
 
+    fn test_repo(name: &str) -> (PathBuf, Repo) {
+        let dir = std::env::temp_dir().join(format!(
+            "arpeggio-storage-test-{}-{name}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let repo = Repo::open(
+            &dir.join("test.db"),
+            &dir.join("images"),
+            Cipher::new(&[7u8; 32]).unwrap(),
+        )
+        .unwrap();
+        (dir, repo)
+    }
+
     #[test]
     fn size_formatting() {
         assert_eq!(format_size(1024), "1.0 KB");
@@ -519,6 +635,86 @@ mod tests {
         let (kind, bytes) = repo.get_content(item.unwrap().id).unwrap();
         assert_eq!(kind, "image");
         assert_eq!(bytes, vec![1, 2, 3, 4]);
+        drop(repo);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prune_rejects_extreme_max_days_without_panicking() {
+        let (dir, repo) = test_repo("prune-extreme");
+        repo.save_capture("text", b"hello".to_vec(), "hello", 5, 5, "")
+            .unwrap()
+            .unwrap();
+        assert_eq!(repo.prune(100, 30).unwrap(), 0);
+        for bad in [100_000_000i64, 200_000_000_000_000_000i64] {
+            let err = repo.prune(100, bad).unwrap_err();
+            assert!(
+                err.to_string().contains("max_days out of supported range"),
+                "unexpected error: {err:#}"
+            );
+        }
+        assert_eq!(repo.count().unwrap(), 1);
+        drop(repo);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn db_delete_failure_keeps_image_files_until_commit_succeeds() {
+        let (dir, repo) = test_repo("db-delete-failure");
+        let item = repo
+            .save_capture("image", vec![1, 2, 3, 4], "preview", 4, 0, "")
+            .unwrap()
+            .unwrap();
+        let image_path = PathBuf::from(&item.image_path);
+        assert!(image_path.exists());
+
+        repo.conn
+            .execute_batch(
+                "CREATE TRIGGER block_delete BEFORE DELETE ON clip_items BEGIN SELECT RAISE(ABORT, 'blocked delete'); END;",
+            )
+            .unwrap();
+        let err = repo.delete(item.id).unwrap_err();
+        assert!(format!("{err:#}").contains("blocked delete"), "{err:#}");
+        assert!(image_path.exists(), "image must survive a failed DB delete");
+        assert!(repo.get_item(item.id).unwrap().is_some());
+        assert_eq!(repo.get_content(item.id).unwrap().1, vec![1, 2, 3, 4]);
+
+        let err = repo.clear_non_kept().unwrap_err();
+        assert!(format!("{err:#}").contains("blocked delete"), "{err:#}");
+        assert!(
+            image_path.exists(),
+            "clear must not remove files when DELETE fails"
+        );
+        assert_eq!(repo.count().unwrap(), 1);
+
+        repo.conn
+            .execute_batch("DROP TRIGGER block_delete;")
+            .unwrap();
+        assert_eq!(repo.clear_non_kept().unwrap(), 1);
+        assert!(!image_path.exists());
+        drop(repo);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_insert_cleans_up_orphan_image_file() {
+        let (dir, repo) = test_repo("orphan-image");
+        repo.conn
+            .execute_batch(
+                "CREATE TRIGGER block_insert BEFORE INSERT ON clip_items BEGIN SELECT RAISE(ABORT, 'blocked insert'); END;",
+            )
+            .unwrap();
+        let err = repo
+            .save_capture("image", vec![9, 8, 7, 6], "preview", 4, 0, "")
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("blocked insert"), "{err:#}");
+        let leftovers: Vec<String> = fs::read_dir(dir.join("images"))
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(leftovers.is_empty(), "orphan files left: {leftovers:?}");
+        assert_eq!(repo.count().unwrap(), 0);
         drop(repo);
         let _ = fs::remove_dir_all(&dir);
     }

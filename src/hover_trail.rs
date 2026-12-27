@@ -237,12 +237,22 @@ impl Board {
     }
 
     pub fn set_rect(&mut self, slot: usize, rect: Option<Rect>) {
+        let Some(slot_len) = slot.checked_add(1) else {
+            return;
+        };
         if slot >= self.rects.len() {
-            self.rects.resize(slot + 1, None);
-            self.last_seen.resize(slot + 1, None);
+            self.rects.resize(slot_len, None);
+            self.last_seen.resize(slot_len, None);
         }
         match rect {
-            Some(r) if r.w > 0.0 && r.h > 0.0 && r.x.is_finite() && r.y.is_finite() => {
+            Some(r)
+                if r.x.is_finite()
+                    && r.y.is_finite()
+                    && r.w.is_finite()
+                    && r.h.is_finite()
+                    && r.w > 0.0
+                    && r.h > 0.0 =>
+            {
                 self.rects[slot] = Some(r);
             }
             _ => {
@@ -839,5 +849,62 @@ mod tests {
             &r,
         );
         assert!(hits.iter().all(|h| h.idx == 0));
+    }
+
+    #[test]
+    fn board_set_rect_rejects_non_finite_geometry_and_overflowing_slot() {
+        let mut b = Board::new(180);
+        b.set_rect(
+            0,
+            Some(Rect {
+                x: f32::NAN,
+                y: 0.0,
+                w: 10.0,
+                h: 10.0,
+            }),
+        );
+        assert!(b.rect(0).is_none());
+        b.set_rect(
+            0,
+            Some(Rect {
+                x: 0.0,
+                y: 0.0,
+                w: f32::INFINITY,
+                h: 10.0,
+            }),
+        );
+        assert!(b.rect(0).is_none());
+        b.set_rect(
+            0,
+            Some(Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 10.0,
+                h: f32::NAN,
+            }),
+        );
+        assert!(b.rect(0).is_none());
+        // Must not panic or try to resize giant vectors on usize::MAX.
+        b.set_rect(
+            usize::MAX,
+            Some(Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 10.0,
+                h: 10.0,
+            }),
+        );
+        assert!(b.rect(0).is_none());
+        assert!(b.rect(usize::MAX).is_none());
+        b.set_rect(
+            0,
+            Some(Rect {
+                x: 1.0,
+                y: 2.0,
+                w: 3.0,
+                h: 4.0,
+            }),
+        );
+        assert!(b.rect(0).is_some());
     }
 }

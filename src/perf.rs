@@ -17,21 +17,36 @@ pub fn init(root: &std::path::Path) {
     }
     let path = root.join("perf.csv");
     let (tx, rx) = sync_channel(4096);
+    // 先成功 spawn 再设 TRACE：线程建不起来时不留下永远填满的 channel / 假的 enabled()。
+    let spawned = std::thread::Builder::new()
+        .name("perf-writer".into())
+        .spawn(move || {
+            use std::io::Write;
+            let mut f = match std::fs::File::create(&path) {
+                Ok(f) => f,
+                Err(e) => {
+                    crate::logging::error(&format!("perf: create {} failed: {e}", path.display()));
+                    return;
+                }
+            };
+            if let Err(e) = writeln!(f, "event,start_us,duration_us") {
+                crate::logging::error(&format!("perf: write header failed: {e}"));
+                return;
+            }
+            for (name, t, duration) in rx {
+                if let Err(e) = writeln!(f, "{name},{t},{duration}") {
+                    crate::logging::error(&format!("perf: write failed: {e}"));
+                    break;
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        crate::logging::error(&format!("perf: writer thread spawn failed: {e}"));
+        return;
+    }
     let _ = TRACE.set(Trace {
         start: Instant::now(),
         tx,
-    });
-    std::thread::spawn(move || {
-        use std::io::Write;
-        let Ok(mut f) = std::fs::File::create(path) else {
-            return;
-        };
-        let _ = writeln!(f, "event,start_us,duration_us");
-        for (name, t, duration) in rx {
-            if writeln!(f, "{name},{t},{duration}").is_err() {
-                break;
-            }
-        }
     });
 }
 

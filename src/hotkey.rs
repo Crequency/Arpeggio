@@ -92,11 +92,18 @@ pub struct HotkeyService {
 impl Drop for HotkeyService {
     fn drop(&mut self) {
         if self.tid != 0 {
-            unsafe {
+            let ok = unsafe {
                 windows_sys::Win32::UI::WindowsAndMessaging::PostThreadMessageW(
                     self.tid, 0x0012, /* WM_QUIT */
                     0, 0,
-                );
+                )
+            };
+            if ok == 0 {
+                crate::logging::error(&format!(
+                    "hotkey: PostThreadMessageW(WM_QUIT) failed: tid={} err={}",
+                    self.tid,
+                    unsafe { windows_sys::Win32::Foundation::GetLastError() }
+                ));
             }
         }
     }
@@ -105,51 +112,82 @@ impl Drop for HotkeyService {
 /// 在一条专用线程上注册全部热键；GetMessageW 阻塞等待 WM_HOTKEY（零空转）。
 pub fn spawn_hotkeys(specs: Vec<HotkeySpec>, cb: impl Fn(u32) + Send + 'static) -> HotkeyService {
     let (tx, rx) = mpsc::channel::<u32>();
-    let _handle = thread::spawn(move || {
-        use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-        use windows_sys::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey};
-        use windows_sys::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
-
-        let tid = unsafe { GetCurrentThreadId() };
-        let _ = tx.send(tid);
-        let mut registered: Vec<i32> = Vec::new();
-        for s in &specs {
-            let ok = unsafe {
-                RegisterHotKey(
-                    std::ptr::null_mut(),
-                    s.id as i32,
-                    s.mods | 0x4000, /* MOD_NOREPEAT */
-                    s.vk,
-                )
+    let spawned = thread::Builder::new()
+        .name("hotkey-listener".into())
+        .spawn(move || {
+            use windows_sys::Win32::Foundation::GetLastError;
+            use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+            use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+                RegisterHotKey, UnregisterHotKey,
             };
-            if ok != 0 {
-                registered.push(s.id as i32);
-            } else {
-                eprintln!(
-                    "hotkey register failed: id={} mods={:#x} vk={:#x}",
-                    s.id, s.mods, s.vk
-                );
+            use windows_sys::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
+
+            let tid = unsafe { GetCurrentThreadId() };
+            let _ = tx.send(tid);
+            let mut registered: Vec<i32> = Vec::new();
+            for s in &specs {
+                let ok = unsafe {
+                    RegisterHotKey(
+                        std::ptr::null_mut(),
+                        s.id as i32,
+                        s.mods | 0x4000, /* MOD_NOREPEAT */
+                        s.vk,
+                    )
+                };
+                if ok != 0 {
+                    registered.push(s.id as i32);
+                } else {
+                    crate::logging::error(&format!(
+                        "hotkey register failed: id={} mods={:#x} vk={:#x} err={}",
+                        s.id,
+                        s.mods,
+                        s.vk,
+                        unsafe { GetLastError() }
+                    ));
+                }
             }
+            loop {
+                let mut msg: MSG = unsafe { std::mem::zeroed() };
+                let r = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
+                if r == -1 {
+                    crate::logging::error(&format!("hotkey: GetMessageW failed: err={}", unsafe {
+                        GetLastError()
+                    }));
+                    break;
+                }
+                if r == 0 {
+                    break;
+                }
+                if msg.message == WM_HOTKEY {
+                    let id = msg.wParam as u32;
+                    // 回调 panic 不能带走整条热键线程（否则之后热键全部失效）。
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb(id))).is_err() {
+                        crate::logging::error(&format!(
+                            "hotkey callback panicked: id={id}; listener keeps running"
+                        ));
+                    }
+                }
+            }
+            for id in registered {
+                let ok = unsafe { UnregisterHotKey(std::ptr::null_mut(), id) };
+                if ok == 0 {
+                    crate::logging::error(&format!(
+                        "hotkey unregister failed: id={id} err={}",
+                        unsafe { GetLastError() }
+                    ));
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        crate::logging::error(&format!("hotkey listener thread spawn failed: {e}"));
+        return HotkeyService { tid: 0 };
+    }
+    let tid = match rx.recv_timeout(std::time::Duration::from_secs(3)) {
+        Ok(tid) => tid,
+        Err(e) => {
+            crate::logging::error(&format!("hotkey listener startup handshake failed: {e}"));
+            0
         }
-        loop {
-            let mut msg: MSG = unsafe { std::mem::zeroed() };
-            let r = unsafe { GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) };
-            if r <= 0 {
-                break;
-            }
-            if msg.message == WM_HOTKEY {
-                let id = msg.wParam as u32;
-                cb(id);
-            }
-        }
-        for id in registered {
-            unsafe {
-                UnregisterHotKey(std::ptr::null_mut(), id);
-            }
-        }
-    });
-    let tid = rx
-        .recv_timeout(std::time::Duration::from_secs(3))
-        .unwrap_or(0);
+    };
     HotkeyService { tid }
 }

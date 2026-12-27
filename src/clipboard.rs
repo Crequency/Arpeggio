@@ -10,7 +10,8 @@ fn matches_write(own: u32, current: u32) -> bool {
     own != 0 && own == current
 }
 pub fn should_suppress() -> bool {
-    let own = OWN_SEQUENCE.lock().unwrap();
+    // 锁被之前的 panic 投毒时也要继续工作：监听线程不能因此死掉。
+    let own = OWN_SEQUENCE.lock().unwrap_or_else(|e| e.into_inner());
     matches_write(*own, sequence())
 }
 
@@ -70,7 +71,9 @@ mod win {
             let mut buf = vec![0u16; (len + 1) as usize];
             let n = unsafe { DragQueryFileW(hdrop as _, i, buf.as_mut_ptr(), buf.len() as u32) };
             if n > 0 {
-                out.push(String::from_utf16_lossy(&buf[..n as usize]));
+                // 防御：第二次调用返回的长度若超过本地缓冲，夹紧而不是切片 panic。
+                let n = (n as usize).min(buf.len());
+                out.push(String::from_utf16_lossy(&buf[..n]));
             }
         }
         out
@@ -78,6 +81,7 @@ mod win {
 
     /// 写 text 到剪贴板（用 Win32 直接写 CF_UNICODETEXT）。
     pub fn set_text(text: &str) -> bool {
+        use windows_sys::Win32::Foundation::GlobalFree;
         use windows_sys::Win32::System::DataExchange::{EmptyClipboard, SetClipboardData};
         use windows_sys::Win32::System::Memory::{GlobalAlloc, GMEM_MOVEABLE};
         let _g = match open() {
@@ -92,21 +96,30 @@ mod win {
         }
         let p = unsafe { GlobalLock(h as _) };
         if p.is_null() {
+            // GlobalLock 失败时内存所有权仍在我们手里，必须释放，否则每次失败泄漏一块 GMEM。
+            unsafe { GlobalFree(h) };
             return false;
         }
         unsafe {
             std::ptr::copy_nonoverlapping(wide.as_ptr(), p as *mut u16, wide.len());
             GlobalUnlock(h as _);
         }
-        unsafe {
-            EmptyClipboard();
+        if unsafe { EmptyClipboard() } == 0 {
+            unsafe { GlobalFree(h) };
+            return false;
         }
         let r = unsafe { SetClipboardData(13, h as HANDLE) };
-        r != std::ptr::null_mut()
+        if r.is_null() {
+            // SetClipboardData 失败不会接管内存，同样需要自己释放。
+            unsafe { GlobalFree(h) };
+            return false;
+        }
+        true
     }
 
     /// 写文件列表到剪贴板（CF_HDROP）。
     pub fn set_files(paths: &[String]) -> bool {
+        use windows_sys::Win32::Foundation::GlobalFree;
         use windows_sys::Win32::System::DataExchange::{EmptyClipboard, SetClipboardData};
         use windows_sys::Win32::System::Memory::{GlobalAlloc, GMEM_MOVEABLE};
         let _g = match open() {
@@ -130,6 +143,7 @@ mod win {
         }
         let p = unsafe { GlobalLock(h as _) } as *mut u8;
         if p.is_null() {
+            unsafe { GlobalFree(h) };
             return false;
         }
         unsafe {
@@ -138,10 +152,17 @@ mod win {
             *(p.add(16) as *mut i32) = 1; // fWide
             std::ptr::copy_nonoverlapping(wides.as_ptr() as *const u8, p.add(20), wides.len() * 2);
             GlobalUnlock(h as _);
-            EmptyClipboard();
+        }
+        if unsafe { EmptyClipboard() } == 0 {
+            unsafe { GlobalFree(h) };
+            return false;
         }
         let r = unsafe { SetClipboardData(CF_HDROP, h as HANDLE) };
-        r != std::ptr::null_mut()
+        if r.is_null() {
+            unsafe { GlobalFree(h) };
+            return false;
+        }
+        true
     }
 }
 
@@ -335,6 +356,20 @@ pub fn capture() -> Option<Captured> {
 
 /// Return the exact revision used for focus-confirmed paste.
 pub fn write_item(kind: &str, content: &[u8], current: impl FnOnce() -> bool) -> Option<u32> {
+    // 写剪贴板在后台线程执行；任何 panic（图片解码 / arboard / 外部 current()）都收敛成
+    // 写入失败（None），不要把这条工作线程带走、也不要投毒 OWN_SEQUENCE。
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        write_item_inner(kind, content, current)
+    })) {
+        Ok(v) => v,
+        Err(_) => {
+            crate::logging::error("clipboard write panicked; treated as write failure");
+            None
+        }
+    }
+}
+
+fn write_item_inner(kind: &str, content: &[u8], current: impl FnOnce() -> bool) -> Option<u32> {
     if content.is_empty() {
         return None;
     }
@@ -344,10 +379,12 @@ pub fn write_item(kind: &str, content: &[u8], current: impl FnOnce() -> bool) ->
     } else {
         None
     };
-    let mut own = OWN_SEQUENCE.lock().unwrap();
+    // current() 是调用方回调（可能拿 State 锁）；先求值，再进 OWN_SEQUENCE 临界区，
+    // 避免持锁回调导致的锁序问题/投毒级联。
     if !current() {
         return None;
     }
+    let mut own = OWN_SEQUENCE.lock().unwrap_or_else(|e| e.into_inner());
     let ok = match kind {
         "image" => arboard::Clipboard::new().ok()?.set_image(image?).is_ok(),
         "file" => {
@@ -388,65 +425,88 @@ pub fn spawn_listener<F: Fn() + Send + 'static>(cb: F) {
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW,
-        TranslateMessage, HWND_MESSAGE, MSG, WM_CLIPBOARDUPDATE, WNDCLASSW,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+        RegisterClassW, TranslateMessage, HWND_MESSAGE, MSG, WM_CLIPBOARDUPDATE, WNDCLASSW,
     };
 
-    std::thread::spawn(move || unsafe {
-        unsafe extern "system" fn wndproc(
-            hwnd: HWND,
-            msg: u32,
-            wparam: WPARAM,
-            lparam: LPARAM,
-        ) -> LRESULT {
-            DefWindowProcW(hwnd, msg, wparam, lparam)
-        }
-        let class_name: Vec<u16> = "ArpeggioClipboardListener\0".encode_utf16().collect();
-        let hinstance = GetModuleHandleW(std::ptr::null());
-        let mut wc = WNDCLASSW::default();
-        wc.lpfnWndProc = Some(wndproc);
-        wc.hInstance = hinstance;
-        wc.lpszClassName = class_name.as_ptr();
-        RegisterClassW(&wc); // 同一进程仅注册一次；已存在也无妨
+    // Builder：线程创建失败可记录（不再 panic 到调用方/主线程）；命名便于 panic 日志定位。
+    let spawned = std::thread::Builder::new()
+        .name("clipboard-listener".into())
+        .spawn(move || unsafe {
+            unsafe extern "system" fn wndproc(
+                hwnd: HWND,
+                msg: u32,
+                wparam: WPARAM,
+                lparam: LPARAM,
+            ) -> LRESULT {
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            let class_name: Vec<u16> = "ArpeggioClipboardListener\0".encode_utf16().collect();
+            let hinstance = GetModuleHandleW(std::ptr::null());
+            let mut wc = WNDCLASSW::default();
+            wc.lpfnWndProc = Some(wndproc);
+            wc.hInstance = hinstance;
+            wc.lpszClassName = class_name.as_ptr();
+            RegisterClassW(&wc); // 同一进程仅注册一次；已存在也无妨
 
-        let title: Vec<u16> = "Arpeggio Clipboard Listener\0".encode_utf16().collect();
-        let hwnd = CreateWindowExW(
-            0,
-            class_name.as_ptr(),
-            title.as_ptr(),
-            0,
-            0,
-            0,
-            0,
-            0,
-            HWND_MESSAGE,
-            std::ptr::null_mut(),
-            hinstance,
-            std::ptr::null_mut(),
-        );
-        if hwnd.is_null() {
-            eprintln!("clipboard listener: CreateWindowExW failed");
-            return;
-        }
-        if AddClipboardFormatListener(hwnd) == 0 {
-            eprintln!("clipboard listener: AddClipboardFormatListener failed");
-            return;
-        }
-        let mut msg = MSG::default();
-        loop {
-            let r = GetMessageW(&mut msg, hwnd, 0, 0);
-            if r <= 0 {
-                break;
+            let title: Vec<u16> = "Arpeggio Clipboard Listener\0".encode_utf16().collect();
+            let hwnd = CreateWindowExW(
+                0,
+                class_name.as_ptr(),
+                title.as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                std::ptr::null_mut(),
+                hinstance,
+                std::ptr::null_mut(),
+            );
+            if hwnd.is_null() {
+                crate::logging::error("clipboard listener: CreateWindowExW failed");
+                return;
             }
-            if msg.message == WM_CLIPBOARDUPDATE {
-                cb();
-            } else {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
+            if AddClipboardFormatListener(hwnd) == 0 {
+                crate::logging::error(&format!(
+                    "clipboard listener: AddClipboardFormatListener failed: err={}",
+                    windows_sys::Win32::Foundation::GetLastError()
+                ));
+                DestroyWindow(hwnd);
+                return;
             }
-        }
-        RemoveClipboardFormatListener(hwnd);
-    });
+            let mut msg = MSG::default();
+            loop {
+                let r = GetMessageW(&mut msg, hwnd, 0, 0);
+                if r == -1 {
+                    crate::logging::error(&format!(
+                        "clipboard listener: GetMessageW failed: err={}",
+                        windows_sys::Win32::Foundation::GetLastError()
+                    ));
+                    break;
+                }
+                if r == 0 {
+                    break;
+                }
+                if msg.message == WM_CLIPBOARDUPDATE {
+                    // 回调 panic 不能带走监听线程：记日志后继续收下一条 WM_CLIPBOARDUPDATE。
+                    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| cb())).is_err() {
+                        crate::logging::error(
+                            "clipboard listener: callback panicked; listener keeps running",
+                        );
+                    }
+                } else {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            RemoveClipboardFormatListener(hwnd);
+            DestroyWindow(hwnd);
+        });
+    if let Err(e) = spawned {
+        crate::logging::error(&format!("clipboard listener thread spawn failed: {e}"));
+    }
 }
 
 #[cfg(not(windows))]

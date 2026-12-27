@@ -65,6 +65,92 @@ impl Drop for ThreadFlagGuard<'_> {
     }
 }
 
+// ─────────────────────── 锁中毒恢复（异常兜底） ───────────────────────
+//
+// `std::sync::Mutex` 在持锁线程 panic 后会永久标记为 poisoned。旧代码遍布
+// `.lock().unwrap()`：后台线程一次 panic（被线程边界兜住，进程本来还能活）之后，
+// 下一次 UI 回调取同一把锁就会再次 panic，应用因此必死。下面统一改为取回内部值
+// 继续运行，并只记录首次中毒，避免刷屏。
+static POISON_STATE_LOGGED: AtomicBool = AtomicBool::new(false);
+static POISON_REPO_LOGGED: AtomicBool = AtomicBool::new(false);
+static POISON_RX_LOGGED: AtomicBool = AtomicBool::new(false);
+
+fn log_lock_poison_once(logged: &AtomicBool, what: &str) {
+    if !logged.swap(true, Ordering::AcqRel) {
+        crate::logging::error(&format!(
+            "mutex poisoned ({what}); recovering inner value and continuing"
+        ));
+        eprintln!("mutex poisoned ({what}); recovering inner value and continuing");
+    }
+}
+
+/// 通用取锁：中毒时记录一次并 `into_inner()`。调用方负责判断恢复后的值是否
+/// 仍满足自己的不变量（State 由 `lock_state` 统一兜底；Repo 调用仍按 Result 处理）。
+fn lock_recover<'a, T>(
+    mutex: &'a Mutex<T>,
+    what: &'static str,
+    logged: &AtomicBool,
+) -> std::sync::MutexGuard<'a, T> {
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => {
+            log_lock_poison_once(logged, what);
+            let guard = poisoned.into_inner();
+            // `into_inner` 不会清 poison 标志；不清掉的话之后每次 lock 都会再次进入
+            // 恢复分支（State 的 reload_gen 会被无限递增，reload 永远无法落地）。
+            mutex.clear_poison();
+            guard
+        }
+    }
+}
+
+/// `State` 毒化后的最小一致性兜底：panic 可能停在“items 已换、item_index 还没跟上”
+/// 或“查询在飞标记还没复位”的中间。这里把派生/在飞状态恢复为可重建的起点，
+/// 后续 reload / render_items 会按当前 items 重新生成索引、几何和窗口。
+fn recover_state_after_poison(state: &mut State) {
+    // 所有在飞查询的结果作废（旧 ListQueryKey 的 generation 不再匹配）。
+    state.reload_gen = state.reload_gen.wrapping_add(1);
+    state.snapshot = None;
+    state.reload_in_flight = false;
+    state.reload_pending = false;
+    // 被 panic 打断的缩略图任务可能永远等不到回包；清空后在飞集合可重新排队。
+    state.thumb_pending.clear();
+    // item_index 可能只更新了一半，按 items 的真实顺序重建。
+    state.item_index = state
+        .items
+        .iter()
+        .enumerate()
+        .map(|(i, it)| (it.id, i))
+        .collect();
+    // 几何缓存由下一次 render_items 全量重建，清掉半更新坐标避免选中框错位。
+    state.item_geom.clear();
+}
+
+/// 取 `State` 锁；中毒时先恢复派生状态再继续（不把异常吞成空结果）。
+fn lock_state(st: &Arc<Mutex<State>>) -> std::sync::MutexGuard<'_, State> {
+    match st.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => {
+            log_lock_poison_once(&POISON_STATE_LOGGED, "State");
+            let mut state = poisoned.into_inner();
+            // 恢复只执行一次；之后正常取锁，不能每次把 reload_gen 再推进。
+            st.clear_poison();
+            recover_state_after_poison(&mut state);
+            state
+        }
+    }
+}
+
+fn lock_repo(repo: &Mutex<Repo>) -> std::sync::MutexGuard<'_, Repo> {
+    lock_recover(repo, "Repo", &POISON_REPO_LOGGED)
+}
+
+fn lock_thumb_rx(
+    rx: &Mutex<std::sync::mpsc::Receiver<ThumbJob>>,
+) -> std::sync::MutexGuard<'_, std::sync::mpsc::Receiver<ThumbJob>> {
+    lock_recover(rx, "thumb_rx", &POISON_RX_LOGGED)
+}
+
 fn clear_thumb_cache() {
     THUMB_CACHE.with(|cache| cache.borrow_mut().clear());
 }
@@ -272,7 +358,27 @@ fn filter_kind(filter: usize) -> (String, bool) {
     }
 }
 
+/// `image_from_rgba` 接受的像素数上限：正常解码路径最多 900×900，这里给足余量。
+/// 超过上限/尺寸溢出说明入参已不可信，宁可不出图也不能让 Slint 巨量分配。
+const MAX_RGBA_PIXELS: u64 = 4096 * 4096;
+
 fn image_from_rgba(w: u32, h: u32, rgba: &[u8]) -> Image {
+    // 入参 w/h 来自不可信图片；旧实现直接 SharedPixelBuffer::new + copy_from_slice，
+    // 尺寸乘积溢出或 rgba 长度不等于 w*h*4 时会 panic（调用点在 UI 线程回调里）。
+    // 先做 checked 乘法 + 上限校验，不满足时记录日志并返回空 Image（size 0×0）。
+    let pixels = (w as u64).checked_mul(h as u64);
+    let bytes = pixels.and_then(|n| n.checked_mul(4));
+    let valid = matches!(
+        (pixels, bytes),
+        (Some(p), Some(b)) if p > 0 && p <= MAX_RGBA_PIXELS && b == rgba.len() as u64
+    );
+    if !valid {
+        crate::logging::error(&format!(
+            "image_from_rgba: rejected buffer w={w} h={h} rgba_len={} (max_pixels={MAX_RGBA_PIXELS})",
+            rgba.len()
+        ));
+        return Image::default();
+    }
     let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(w, h);
     buf.make_mut_bytes().copy_from_slice(rgba);
     Image::from_rgba8(buf)
@@ -494,13 +600,13 @@ fn spawn_thumb_worker(
     std::thread::spawn(move || {
         platform::lower_current_thread_priority();
         loop {
-            let next = rx.lock().unwrap().recv();
+            let next = lock_thumb_rx(&rx).recv();
             let Ok(job) = next else { break };
             let _span = crate::perf::span("decode");
             let id = job.id;
             let path = match job.source {
                 ThumbSource::Path(p) => Some(p),
-                ThumbSource::ClipId(id) => file_image_path_from_repo(&repo.lock().unwrap(), id),
+                ThumbSource::ClipId(id) => file_image_path_from_repo(&lock_repo(&repo), id),
             };
             let raw = path
                 .as_deref()
@@ -513,7 +619,7 @@ fn spawn_thumb_worker(
                     return;
                 };
                 let valid = {
-                    let mut s = st.lock().unwrap();
+                    let mut s = lock_state(&st);
 
                     s.thumb_pending.remove(&id);
                     s.snapshot_matches()
@@ -526,18 +632,24 @@ fn spawn_thumb_worker(
                         let visible = visible_window_ids();
                         if visible.contains(&id) {
                             let img = image_from_rgba(w, h, &pixels);
-                            THUMB_CACHE.with(|cache| {
-                                cache.borrow_mut().insert(
-                                    id,
-                                    img.clone(),
-                                    thumb_image_bytes(w, h),
-                                    &visible,
-                                );
-                            });
-                            patch_thumbnail(&ui.get_groups(), id, img);
+                            if img.size().width > 0 && img.size().height > 0 {
+                                THUMB_CACHE.with(|cache| {
+                                    cache.borrow_mut().insert(
+                                        id,
+                                        img.clone(),
+                                        thumb_image_bytes(w, h),
+                                        &visible,
+                                    );
+                                });
+                                patch_thumbnail(&ui.get_groups(), id, img);
+                            } else {
+                                // 解码缓冲与尺寸不一致：image_from_rgba 已记日志并
+                                // 返回空图；标记失败，避免同一张坏图反复排队。
+                                lock_state(&st).thumb_failed.insert(id);
+                            }
                         }
                     } else {
-                        st.lock().unwrap().thumb_failed.insert(id);
+                        lock_state(&st).thumb_failed.insert(id);
                     }
                 }
                 schedule_visible_thumbs(&st);
@@ -817,7 +929,18 @@ fn build_groups(
     first_run_continues: bool,
     first_image_run: Option<usize>,
 ) -> Vec<ItemGroupView> {
-    debug_assert_eq!(views.len(), group_kinds.len());
+    if views.len() != group_kinds.len() {
+        // 旧版只有 debug_assert_eq!：debug 下断言 panic，release 下不检查、随后
+        // `group_kinds[gi]` 会越界 panic。长度不一致时无法沿用原分组切片，
+        // 退回“每条一组”的安全布局（仍能显示全部条目）。
+        crate::logging::error(&format!(
+            "build_groups: views/group_kinds mismatch ({} vs {}), falling back to singles",
+            views.len(),
+            group_kinds.len()
+        ));
+        let singles: Vec<&'static str> = vec!["single"; views.len()];
+        return build_groups(views, &singles, false, None);
+    }
     let mut groups: Vec<ItemGroupView> = Vec::new();
     let mut gi = 0usize;
     while gi < views.len() {
@@ -1113,7 +1236,7 @@ fn schedule_visible_thumbs(st: &Arc<Mutex<State>>) {
     }
     // 只收集任务，不做任何图片路径解析：file 行的路径要走 SQLite 读 + AES 解密，
     // 放在这里会持着 State 锁抢 Repo 锁、卡住 UI。路径留给 worker 解析。
-    let mut s = st.lock().unwrap();
+    let mut s = lock_state(&st);
     if s.page != PAGE_MAIN || !s.snapshot_matches() || s.thumb_pending.len() >= THUMB_WORKERS {
         return;
     }
@@ -1262,7 +1385,7 @@ fn selection_box(groups: &[ItemGroupView], id: i64, y: f32, height: f32) -> Opti
 }
 
 fn sync_selection(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64, moving: bool) {
-    let geom = st.lock().unwrap().item_geom.get(&id).copied();
+    let geom = lock_state(&st).item_geom.get(&id).copied();
     let target =
         geom.and_then(|(y, h)| VIRTUAL_LIST.with(|v| selection_box(&v.borrow().groups, id, y, h)));
     let old = ui.get_selection_box();
@@ -1282,7 +1405,7 @@ fn sync_selection(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64, moving: bool)
 /// 全部 items、不重算内容高度与 item_geom；数据/顺序/分组变化仍走 render_items。
 fn refresh_window_flags(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let (selected_id, selected_count) = {
-        let s = st.lock().unwrap();
+        let s = lock_state(&st);
         let count = if !s.multi.is_empty() {
             s.multi.len() as i32
         } else if s.selected_id > 0 {
@@ -1773,6 +1896,11 @@ fn wheel_timer_tick() {
         None => stop_wheel_timer(),
     }
 }
+/// 窗口 group 区间是否可安全切片。独立成函数便于单测，并让 release 也执行这项
+/// 检查（原先只有 `debug_assert!`，越界时 `vw.groups[start..end]` 会 panic）。
+fn group_range_in_bounds(start: usize, end: usize, len: usize) -> bool {
+    start <= end && end <= len
+}
 /// 按内容坐标视口 `[y, y + viewport_height]` 与上下 buffer 选出要送进 Slint 的
 /// group 半开区间 [start, end)。调用方必须先把 y clamp 到合法范围。
 fn window_group_range(
@@ -1903,7 +2031,15 @@ fn apply_virtual_window(ui: &AppWindow, force: bool) -> bool {
     VIRTUAL_LIST.with(|cell| {
         let mut vw = cell.borrow_mut();
         let (start, end) = buffered_group_range(&vw.groups, y, vh, (vw.start, vw.end), force);
-        debug_assert!(start <= end && end <= vw.groups.len());
+        if !group_range_in_bounds(start, end, vw.groups.len()) {
+            // 旧版只有 debug_assert!：release 下不检查，随后 `vw.groups[start..end]`
+            // 会越界 panic。区间不可安全切片时放弃本次窗口更新（保留旧模型）。
+            crate::logging::error(&format!(
+                "apply_virtual_window: invalid group range {start}..{end} (groups len {})",
+                vw.groups.len()
+            ));
+            return;
+        }
         if !force && vw.start == start && vw.end == end {
             return;
         }
@@ -1943,7 +2079,7 @@ fn render_items(ui: &AppWindow, st: &Arc<Mutex<State>>) -> f32 {
     // Any list rebuild invalidates in-flight hover echoes (stale targets).
     hover_trail_cancel(ui);
     let (lang, enter_anim, items_for_views, multi, total, selected) = {
-        let mut s = st.lock().unwrap();
+        let mut s = lock_state(&st);
         (
             s.settings.language.clone(),
             std::mem::take(&mut s.enter_anim),
@@ -1993,7 +2129,7 @@ fn render_items(ui: &AppWindow, st: &Arc<Mutex<State>>) -> f32 {
             .retain(|id, _| items_for_views.iter().any(|it| it.id == *id));
     });
     {
-        let mut state = st.lock().unwrap();
+        let mut state = lock_state(&st);
         state.item_geom = geom;
         state.item_index = items_for_views
             .iter()
@@ -2043,7 +2179,7 @@ fn append_items_incremental(ui: &AppWindow, st: &Arc<Mutex<State>>, old_len: usi
     let _span = crate::perf::span("append");
     hover_trail_cancel(ui);
     let (lang, multi, multi_set, total, selected, plan, suffix_items) = {
-        let s = st.lock().unwrap();
+        let s = lock_state(&st);
         // 首帧入场动画的 stagger 只按整表渲染建立；分页时若尚未消费就回退全量。
         if s.enter_anim || old_len == 0 || old_len >= s.items.len() {
             return None;
@@ -2093,7 +2229,7 @@ fn append_items_incremental(ui: &AppWindow, st: &Arc<Mutex<State>>, old_len: usi
 
     UI_FLAGS.with(|cell| cell.borrow_mut().sync_multi(&multi));
     {
-        let mut s = st.lock().unwrap();
+        let mut s = lock_state(&st);
         s.item_geom.extend(suffix_geom);
         for (i, it) in suffix_items.iter().enumerate() {
             s.item_index.insert(it.id, plan.from + i);
@@ -2163,7 +2299,7 @@ impl State {
 /// 按最新参数合并成一次查询，因此快速连续输入不会堆积并发查询。
 fn reload(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let (key, repo) = {
-        let mut s = st.lock().unwrap();
+        let mut s = lock_state(&st);
         let key = s.bump_reload_gen();
         if !WINDOW_VISIBLE.load(Ordering::Relaxed) {
             s.reload_pending = false;
@@ -2190,7 +2326,7 @@ fn spawn_reload_query(
         // 后台只持有 repo 和查询参数，不持有 Arc<Mutex<State>>。
         let result = {
             let _span = crate::perf::span("list");
-            let repo = repo.lock().unwrap();
+            let repo = lock_repo(&repo);
             repo.list(&ListQuery {
                 keyword: key.keyword.clone(),
                 kind,
@@ -2202,7 +2338,7 @@ fn spawn_reload_query(
         let st_for_error = st.clone();
         if slint::invoke_from_event_loop(move || {
             let Some(ui) = weak.upgrade() else {
-                st.lock().unwrap().reload_in_flight = false;
+                lock_state(&st).reload_in_flight = false;
                 return;
             };
             finish_reload(&ui, &st, key, result);
@@ -2211,7 +2347,7 @@ fn spawn_reload_query(
         {
             // 事件循环已退出：回调永远不会执行，必须在这里释放闸门与 pending，
             // 否则 reload_in_flight 会永远停在 true。
-            let mut s = st_for_error.lock().unwrap();
+            let mut s = lock_state(&st_for_error);
             s.reload_in_flight = false;
             s.reload_pending = false;
         }
@@ -2227,15 +2363,19 @@ fn finish_reload(
     result: anyhow::Result<ListResult>,
 ) {
     if !WINDOW_VISIBLE.load(Ordering::Relaxed) {
-        let mut s = st.lock().unwrap();
-        s.reload_pending = false;
-        s.reload_in_flight = false;
+        let mut s = lock_state(&st);
+        // 毒化恢复会推进 generation；只有仍是当前 generation 的结果才可清在飞闸门，
+        // 旧结果不能把后来新发查询的闸门清掉。
+        if s.reload_gen == key.gen {
+            s.reload_pending = false;
+            s.reload_in_flight = false;
+        }
         return;
     }
     let mut apply = false;
     let mut next: Option<ListQueryKey> = None;
     {
-        let mut s = st.lock().unwrap();
+        let mut s = lock_state(&st);
         if key.is_current(s.reload_gen, s.filter, &s.keyword) {
             // 有待处理请求时 generation 必然已变，因此这里 pending 清零只是防御性收尾。
             s.reload_pending = false;
@@ -2257,14 +2397,26 @@ fn finish_reload(
         }
     }
     if let Some(key) = next {
-        let repo = st.lock().unwrap().repo.clone();
+        let repo = lock_state(&st).repo.clone();
         // 保持 reload_in_flight = true，直到这一轮补发的查询回来。
         spawn_reload_query(ui.as_weak(), st.clone(), key, repo);
     } else if !apply {
-        st.lock().unwrap().reload_in_flight = false;
+        let current_generation = {
+            let mut s = lock_state(&st);
+            if s.reload_gen == key.gen {
+                s.reload_in_flight = false;
+                true
+            } else {
+                false
+            }
+        };
+        if !current_generation {
+            // 过期结果：新的查询可能已经在飞，不能动它的 reload_in_flight。
+            return;
+        }
         // 同步重载（启动 / 开发钩子）推进 generation 后，被丢弃的旧结果会走到这里。
         // 若当前列表还没撑满一屏（没有滚动条就不会再触发 near-end），补一次分页。
-        let main_page = st.lock().unwrap().page == PAGE_MAIN;
+        let main_page = lock_state(&st).page == PAGE_MAIN;
         let vh = ui.get_main_viewport_height();
         if main_page && vh > 0.0 && ui.get_main_content_height() <= vh {
             load_more(ui, st);
@@ -2279,7 +2431,7 @@ fn apply_reload_result(
     key: &ListQueryKey,
     res: ListResult,
 ) {
-    let mut s = st.lock().unwrap();
+    let mut s = lock_state(&st);
     if !key.is_current(s.reload_gen, s.filter, &s.keyword) {
         return; // 同步重载（启动 / 开发钩子）已推进 generation
     }
@@ -2311,7 +2463,7 @@ fn apply_reload_result(
     // 图片等首屏 20 条可能不足一屏，ListView 没有滚动条就永远触发不了 near-end；
     // 用本次 render 计算出的精确内容高度判断，未撑满时自动再补页。
     let more = {
-        let s = st.lock().unwrap();
+        let s = lock_state(&st);
         (s.items.len() as i64) < s.total && s.page == PAGE_MAIN
     };
     let vh = ui.get_main_viewport_height();
@@ -2325,14 +2477,14 @@ fn apply_reload_result(
 /// 它会推进 generation，因此任何在飞的后台结果都会被判为过期并丢弃。
 fn reload_blocking(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let (key, repo) = {
-        let mut s = st.lock().unwrap();
+        let mut s = lock_state(&st);
         let key = s.bump_reload_gen();
         s.reload_pending = false;
         (key, s.repo.clone())
     };
     let (kind, favorite) = filter_kind(key.filter);
     let result = {
-        let repo = repo.lock().unwrap();
+        let repo = lock_repo(&repo);
         repo.list(&ListQuery {
             keyword: key.keyword.clone(),
             kind,
@@ -2379,7 +2531,7 @@ fn maybe_fill_viewport(ui: &AppWindow, st: &Arc<Mutex<State>>) {
         return;
     }
     let (page, loaded, total, reloading) = {
-        let s = st.lock().unwrap();
+        let s = lock_state(&st);
         (
             s.page,
             s.items.len(),
@@ -2404,7 +2556,7 @@ fn load_more(ui: &AppWindow, st: &Arc<Mutex<State>>) {
         return;
     }
     let (key, offset, total, repo) = {
-        let s = st.lock().unwrap();
+        let s = lock_state(&st);
         // 列表正在重载时不为旧列表补页：分页参数取自当前 State 的筛选条件，而 items
         // 还是上一份结果，继续查会拼出“新筛选的下一页 + 旧列表”的混合视图。
         if s.reload_in_flight || s.reload_pending || !s.snapshot_matches() {
@@ -2425,7 +2577,7 @@ fn load_more(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     std::thread::spawn(move || {
         let result = {
             let _span = crate::perf::span("list");
-            let repo = repo.lock().unwrap();
+            let repo = lock_repo(&repo);
             repo.list(&ListQuery {
                 keyword: key.keyword.clone(),
                 kind,
@@ -2440,7 +2592,7 @@ fn load_more(ui: &AppWindow, st: &Arc<Mutex<State>>) {
             let mut ui_for_retry: Option<AppWindow> = None;
             if let Some(ui) = weak.upgrade() {
                 let valid = {
-                    let s = st.lock().unwrap();
+                    let s = lock_state(&st);
                     key.is_current(s.reload_gen, s.filter, &s.keyword)
                         && WINDOW_VISIBLE.load(Ordering::Relaxed)
                         && s.snapshot_matches()
@@ -2451,7 +2603,7 @@ fn load_more(ui: &AppWindow, st: &Arc<Mutex<State>>) {
                 if valid {
                     match result {
                         Ok(res) if !res.items.is_empty() => {
-                            let mut s = st.lock().unwrap();
+                            let mut s = lock_state(&st);
                             s.list_page += 1;
                             s.total = res.total;
                             s.items.extend(res.items);
@@ -2468,7 +2620,7 @@ fn load_more(ui: &AppWindow, st: &Arc<Mutex<State>>) {
                             let h = append_items_incremental(&ui, &st, offset)
                                 .unwrap_or_else(|| render_items(&ui, &st));
                             let more = {
-                                let s = st.lock().unwrap();
+                                let s = lock_state(&st);
                                 (s.items.len() as i64) < s.total
                             };
                             underfilled = more && h <= ui.get_main_viewport_height();
@@ -2503,7 +2655,7 @@ fn load_more(ui: &AppWindow, st: &Arc<Mutex<State>>) {
 }
 
 fn toast(ui: &AppWindow, st: &Arc<Mutex<State>>, zh: &str) {
-    let lang = { st.lock().unwrap().settings.language.clone() };
+    let lang = { lock_state(&st).settings.language.clone() };
     show_toast(ui, &crate::i18n::tr(&lang, zh));
 }
 
@@ -2712,7 +2864,7 @@ fn hide_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let _span = crate::perf::span("hide");
     cancel_wheel_scroll();
     {
-        let mut s = st.lock().unwrap();
+        let mut s = lock_state(&st);
         if s.settings.window_position == "remember" {
             s.last_window_pos = platform::window_origin(platform::our_window());
         }
@@ -2722,7 +2874,7 @@ fn hide_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     ui.set_detail_image(Image::default());
     ui.set_ctx_visible(false);
     let _ = ui.hide();
-    let mut s = st.lock().unwrap();
+    let mut s = lock_state(&st);
     s.activation_gen = s.activation_gen.wrapping_add(1);
     s.page = PAGE_MAIN;
     let scroll_top = s.settings.scroll_top_on_show;
@@ -2743,7 +2895,7 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     cancel_wheel_scroll();
     let prev = platform::foreground_hwnd();
     let (reset_filter, clear_search, scroll_top, topmost, window_pos, last_pos, first_show) = {
-        let mut s = st.lock().unwrap();
+        let mut s = lock_state(&st);
         let suppress = std::mem::take(&mut s.skip_next_show_reset);
         let first_show = !s.enter_done;
         if first_show {
@@ -2781,7 +2933,7 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     if clear_search {
         ui.set_search_text(SharedString::default());
     }
-    let main_kw = { st.lock().unwrap().keyword.clone() };
+    let main_kw = { lock_state(&st).keyword.clone() };
     ui.set_search_text(SharedString::from(main_kw));
     let hwnd = platform::our_window();
     // 第一次 show 之前就把主窗口挂到隐藏 owner 上，并清掉 tool window /
@@ -2790,7 +2942,7 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let stage = crate::perf::span("show_prepare");
     platform::configure_custom_window(hwnd);
     // 隐藏 HWND 已就绪时，在第一帧前应用 DWM 属性，避免首次显示后再隐藏、重显。
-    let mica = st.lock().unwrap().settings.mica_enabled;
+    let mica = lock_state(&st).settings.mica_enabled;
     if hwnd != 0 && mica && !ui.get_mica_active() {
         platform::apply_window_chrome(hwnd);
         let _ = apply_mica_visual(ui, true);
@@ -2871,7 +3023,7 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
         Some("detail-code") | Some("detail-image") | Some("menu")
     ) || dev_filter.is_some();
     let reuse = {
-        let mut s = st.lock().unwrap();
+        let mut s = lock_state(&st);
         // Rebuild occasionally to refresh relative timestamps.
         let reuse = s.snapshot_matches()
             && s.snapshot
@@ -2908,16 +3060,19 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
         }
         Some("emoji") => {
             {
-                st.lock().unwrap().page = PAGE_EMOJI;
+                lock_state(&st).page = PAGE_EMOJI;
             }
             ui.set_page(PAGE_EMOJI);
             fill_emoji(ui, st);
         }
         Some("settings") => {
-            let s = st.lock().unwrap();
-            fill_settings_ui(ui, &s.settings, &s.paths);
-            drop(s);
-            st.lock().unwrap().page = PAGE_SETTINGS;
+            // 先取快照并放锁，再写 Slint 属性：setter 若 panic 不应毒化 State。
+            let (settings, paths) = {
+                let s = lock_state(&st);
+                (s.settings.clone(), s.paths.clone())
+            };
+            fill_settings_ui(ui, &settings, &paths);
+            lock_state(&st).page = PAGE_SETTINGS;
             let tab = std::env::var("ARPEGGIO_SETTINGS_TAB")
                 .ok()
                 .and_then(|v| v.parse::<i32>().ok())
@@ -2930,8 +3085,8 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
         }
         Some("detail-code") => {
             let list = {
-                let s = st.lock().unwrap();
-                let repo = s.repo.lock().unwrap();
+                let s = lock_state(&st);
+                let repo = lock_repo(&s.repo);
                 repo.list(&ListQuery {
                     kind: "code".into(),
                     limit: 1,
@@ -2944,7 +3099,7 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
                     let id = first.id;
                     // 开发钩子的整表替换同样要先校正收藏覆盖，保持与异步 reload 一致。
                     {
-                        let mut s = st.lock().unwrap();
+                        let mut s = lock_state(&st);
                         s.items = res.items;
                         UI_FLAGS.with(|cell| {
                             reapply_favorite_overrides(
@@ -2959,8 +3114,7 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
         }
         Some("detail-image") => {
             let id = {
-                st.lock()
-                    .unwrap()
+                lock_state(&st)
                     .items
                     .iter()
                     .find(|i| i.kind == "image")
@@ -2972,7 +3126,7 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
             }
         }
         Some("menu") => {
-            let id = { st.lock().unwrap().items.first().map(|i| i.id).unwrap_or(-1) };
+            let id = { lock_state(&st).items.first().map(|i| i.id).unwrap_or(-1) };
             if id > 0 {
                 open_context_menu(ui, st, id, 330.0, 230.0, false);
             }
@@ -2984,7 +3138,7 @@ fn show_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
         if let Ok(f) = v.parse::<usize>() {
             let f = f.min(6);
             {
-                let mut s = st.lock().unwrap();
+                let mut s = lock_state(&st);
                 s.filter = f;
                 s.page = PAGE_MAIN;
             }
@@ -3009,8 +3163,8 @@ fn toggle_panel(ui: &AppWindow, st: &Arc<Mutex<State>>) {
 fn toggle_favorite(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
     let cur = current_item(st, id).map(|i| i.favorite).unwrap_or(false);
     {
-        let s = st.lock().unwrap();
-        let repo = s.repo.lock().unwrap();
+        let s = lock_state(&st);
+        let repo = lock_repo(&s.repo);
         // 写库失败就不能做乐观更新：否则内存里的星标会和数据库长期不一致。
         if let Err(e) = repo.set_favorite(id, !cur) {
             eprintln!("set_favorite {id}: {e}");
@@ -3022,13 +3176,13 @@ fn toggle_favorite(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
     // 排序仍是 pinned DESC, updated_at DESC），所以只更新内存与当前窗口的星标即可。
     // 注意：此时可能已有一份读到旧 favorite 的异步 reload 在飞，UI_FLAGS.favorite
     // 会一直保留到某次查询结果与它一致，整表/分页写回都会重新应用它。
-    let favorites_filter = { st.lock().unwrap().filter == 1 };
+    let favorites_filter = { lock_state(&st).filter == 1 };
     if favorites_filter {
         reload(ui, st);
         return;
     }
     let in_items = {
-        let mut s = st.lock().unwrap();
+        let mut s = lock_state(&st);
         match s.items.iter_mut().find(|i| i.id == id) {
             Some(it) => {
                 it.favorite = !cur;
@@ -3047,10 +3201,17 @@ fn toggle_favorite(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
 
 fn toggle_pin(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
     let cur = current_item(st, id).map(|i| i.pinned).unwrap_or(false);
-    {
-        let s = st.lock().unwrap();
-        let repo = s.repo.lock().unwrap();
-        let _ = repo.set_pinned(id, !cur);
+    let saved = {
+        let s = lock_state(&st);
+        let repo = lock_repo(&s.repo);
+        repo.set_pinned(id, !cur)
+    };
+    if let Err(e) = saved {
+        // 写库失败不能静默 reload 假装成功：给错误提示并保持原状。
+        eprintln!("set_pinned {id}: {e}");
+        crate::logging::error(&format!("set_pinned {id}: {e}"));
+        toast(ui, st, "操作失败");
+        return;
     }
     reload(ui, st);
 }
@@ -3060,14 +3221,14 @@ fn ask_delete(ui: &AppWindow, st: &Arc<Mutex<State>>, ids: Vec<i64>) {
         .into_iter()
         .filter(|id| current_item(st, *id).map(|i| !i.favorite).unwrap_or(false))
         .collect();
-    let lang = { st.lock().unwrap().settings.language.clone() };
+    let lang = { lock_state(&st).settings.language.clone() };
     if ids.is_empty() {
         show_toast(ui, &crate::i18n::tr(&lang, "已收藏，不能删除。"));
         return;
     }
     let msg = crate::i18n::delete_confirm(&lang, ids.len());
     {
-        let mut s = st.lock().unwrap();
+        let mut s = lock_state(&st);
         s.pending_action = "delete".into();
         s.pending_delete = ids;
     }
@@ -3077,33 +3238,44 @@ fn ask_delete(ui: &AppWindow, st: &Arc<Mutex<State>>, ids: Vec<i64>) {
 }
 
 fn do_delete_ids(ui: &AppWindow, st: &Arc<Mutex<State>>, ids: &[i64]) {
+    let mut deleted: Vec<i64> = Vec::new();
+    let mut failed = 0usize;
     {
-        let s = st.lock().unwrap();
-        let repo = s.repo.lock().unwrap();
+        let s = lock_state(&st);
+        let repo = lock_repo(&s.repo);
         for id in ids {
-            if let Err(e) = repo.delete(*id) {
-                eprintln!("delete {id}: {e}");
+            match repo.delete(*id) {
+                Ok(()) => deleted.push(*id),
+                Err(e) => {
+                    crate::logging::error(&format!("delete {id}: {e}"));
+                    eprintln!("delete {id}: {e}");
+                    failed += 1;
+                }
             }
         }
     }
     {
-        let mut s = st.lock().unwrap();
-        for id in ids {
+        let mut s = lock_state(&st);
+        // 只从内存/缓存移除真正删库成功的项；失败的保留，等用户重试。
+        for id in &deleted {
             s.item_index.remove(id);
             s.thumb_failed.remove(id);
             s.items.retain(|i| i.id != *id);
         }
-        s.multi.retain(|x| !ids.contains(x));
-        if ids.contains(&s.selected_id) {
+        s.multi.retain(|x| !deleted.contains(x));
+        if deleted.contains(&s.selected_id) {
             s.selected_id = -1;
         }
     }
     THUMB_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        for id in ids {
+        for id in &deleted {
             cache.remove(*id);
         }
     });
+    if failed > 0 {
+        toast(ui, st, "部分记录删除失败");
+    }
     reload(ui, st);
 }
 
@@ -3114,7 +3286,7 @@ fn open_context_menu(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64, x: f32, y:
     // 旧版右键选择语义：普通右键只选当前项（除非它已在多选中）；
     // Ctrl+右键切换该项是否属于多选集合、不清空其它选中项。
     {
-        let mut s = st.lock().unwrap();
+        let mut s = lock_state(&st);
         if ctrl {
             if s.multi.is_empty() && s.selected_id > 0 && s.selected_id != id {
                 let sid = s.selected_id;
@@ -3140,8 +3312,8 @@ fn open_context_menu(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64, x: f32, y:
     }
     // 右键只改选中集合：窗口局部刷新即可，不必全量重建列表。
     refresh_window_flags(ui, st);
-    let multi_on = { st.lock().unwrap().multi.len() > 1 };
-    st.lock().unwrap().context_id = id;
+    let multi_on = { lock_state(&st).multi.len() > 1 };
+    lock_state(&st).context_id = id;
     ui.set_ctx_id(id as i32);
     ui.set_ctx_favorite(it.favorite);
     ui.set_ctx_pinned(it.pinned);
@@ -3155,7 +3327,7 @@ fn open_context_menu(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64, x: f32, y:
 }
 
 fn current_item(st: &Arc<Mutex<State>>, id: i64) -> Option<ClipItem> {
-    let s = st.lock().unwrap();
+    let s = lock_state(&st);
     s.items.iter().find(|it| it.id == id).cloned()
 }
 
@@ -3168,7 +3340,7 @@ fn copy_item(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
 
 fn transfer(ui: &AppWindow, st: &Arc<Mutex<State>>, id: Option<i64>, text: String, paste: bool) {
     let (repo, token, prev) = {
-        let mut s = st.lock().unwrap();
+        let mut s = lock_state(&st);
         if id.is_some() && (!s.snapshot_matches() || s.page != PAGE_MAIN) {
             return;
         }
@@ -3182,16 +3354,16 @@ fn transfer(ui: &AppWindow, st: &Arc<Mutex<State>>, id: Option<i64>, text: Strin
     std::thread::spawn(move || {
         let _span = crate::perf::span("clipboard_write");
         let data = match id {
-            Some(id) => repo.lock().unwrap().get_content(id).ok(),
+            Some(id) => lock_repo(&repo).get_content(id).ok(),
             None => Some(("text".to_owned(), text.into_bytes())),
         };
-        if !WINDOW_VISIBLE.load(Ordering::Acquire) || st.lock().unwrap().transfer != token {
+        if !WINDOW_VISIBLE.load(Ordering::Acquire) || lock_state(&st).transfer != token {
             return;
         }
         let result = data.and_then(|(kind, bytes)| {
             clipboard::write_item(&kind, &bytes, || {
                 WINDOW_VISIBLE.load(Ordering::Acquire)
-                    && st.lock().unwrap().transfer == token
+                    && lock_state(&st).transfer == token
                     && (!paste
                         || (platform::foreground_hwnd() == panel
                             && clipboard::sequence() == revision))
@@ -3199,7 +3371,7 @@ fn transfer(ui: &AppWindow, st: &Arc<Mutex<State>>, id: Option<i64>, text: Strin
         });
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = weak.upgrade() else { return };
-            if st.lock().unwrap().transfer != token || !ui.window().is_visible() {
+            if lock_state(&st).transfer != token || !ui.window().is_visible() {
                 return;
             }
             let Some(seq) = result else {
@@ -3259,7 +3431,7 @@ fn finish_paste(
     seq: u32,
     start: Instant,
 ) {
-    if st.lock().unwrap().transfer != token {
+    if lock_state(&st).transfer != token {
         return;
     }
     match paste_action(
@@ -3282,7 +3454,7 @@ fn finish_paste(
 
 fn details_for(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
     let (repo, it, lang, dark, request) = {
-        let mut s = st.lock().unwrap();
+        let mut s = lock_state(&st);
         let Some(it) = s.items.iter().find(|it| it.id == id).cloned() else {
             return;
         };
@@ -3308,41 +3480,54 @@ fn details_for(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
     let st = st.clone();
     std::thread::spawn(move || {
         let _span = crate::perf::span("detail");
-        let bytes = repo
-            .lock()
-            .unwrap()
-            .get_content(id)
-            .map(|(_, b)| b)
-            .unwrap_or_default();
-        let mut text = if it.kind == "image" {
-            crate::i18n::image_detail(&lang, bytes.len())
-        } else {
-            String::from_utf8_lossy(&bytes).into_owned()
-        };
-        let pixels = if it.kind == "image" {
-            decode_image_rgba(&bytes, 900)
-        } else if it.kind == "file" && preview_is_image_file(&text) {
-            std::fs::read(text.trim()).ok().and_then(|b| {
-                let img = decode_image_rgba(&b, 900)?;
-                text = crate::i18n::image_detail(&lang, b.len());
-                Some(img)
-            })
-        } else {
-            None
-        };
-        let markup = (it.kind == "code").then(|| highlight::to_markup(&text, &it.language, dark));
+        let content = lock_repo(&repo).get_content(id).map(|(_, b)| b);
+        let (text, pixels, markup): (String, Option<(u32, u32, Vec<u8>)>, Option<String>) =
+            match content {
+                Ok(bytes) => {
+                    let mut text = if it.kind == "image" {
+                        crate::i18n::image_detail(&lang, bytes.len())
+                    } else {
+                        String::from_utf8_lossy(&bytes).into_owned()
+                    };
+                    let pixels = if it.kind == "image" {
+                        decode_image_rgba(&bytes, 900)
+                    } else if it.kind == "file" && preview_is_image_file(&text) {
+                        std::fs::read(text.trim()).ok().and_then(|b| {
+                            let img = decode_image_rgba(&b, 900)?;
+                            text = crate::i18n::image_detail(&lang, b.len());
+                            Some(img)
+                        })
+                    } else {
+                        None
+                    };
+                    let markup = (it.kind == "code")
+                        .then(|| highlight::to_markup(&text, &it.language, dark));
+                    (text, pixels, markup)
+                }
+                Err(e) => {
+                    // 读库/解密失败不能被当成“内容为空”：显示明确的失败文案，
+                    // 不再解码/高亮，也不改写 detail_id，用户可关掉后重试。
+                    crate::logging::error(&format!("detail content {id}: {e}"));
+                    (crate::i18n::tr(&lang, "读取内容失败"), None, None)
+                }
+            };
         let _ = slint::invoke_from_event_loop(move || {
             let Some(ui) = weak.upgrade() else { return };
             if !ui.get_detail_visible()
                 || ui.get_detail_id() != id as i32
-                || st.lock().unwrap().detail_request != request
+                || lock_state(&st).detail_request != request
             {
                 return;
             }
             ui.set_detail_content(text.into());
             if let Some((w, h, raw)) = pixels {
-                ui.set_detail_image(image_from_rgba(w, h, &raw));
-                ui.set_detail_is_image(true);
+                // image_from_rgba 遇到长度不符/尺寸溢出会返回空 Image（并记日志）；
+                // 此时不要把它当成有效图片显示。
+                let img = image_from_rgba(w, h, &raw);
+                if img.size().width > 0 && img.size().height > 0 {
+                    ui.set_detail_image(img);
+                    ui.set_detail_is_image(true);
+                }
             }
             if let Some(styled) = markup.and_then(|m| slint::StyledText::from_markdown(&m).ok()) {
                 ui.set_detail_styled(styled);
@@ -3357,7 +3542,7 @@ fn register_hotkeys(ui_weak: Weak<AppWindow>, st: &Arc<Mutex<State>>) -> Option<
         return None; // 开发模式：不 hook 全局热键
     }
     let (mut specs, enabled_tabs, hotkey) = {
-        let s = st.lock().unwrap();
+        let s = lock_state(&st);
         (
             Vec::<HotkeySpec>::new(),
             s.settings.tab_hotkeys_enabled,
@@ -3402,7 +3587,7 @@ fn register_hotkeys(ui_weak: Weak<AppWindow>, st: &Arc<Mutex<State>>) -> Option<
                 11..=16 => {
                     let filter = (id - 10) as usize;
                     let kw = {
-                        let mut s = st_cb.lock().unwrap();
+                        let mut s = lock_state(&st_cb);
                         s.filter = filter;
                         s.page = PAGE_MAIN;
                         s.keyword.clone()
@@ -3414,7 +3599,7 @@ fn register_hotkeys(ui_weak: Weak<AppWindow>, st: &Arc<Mutex<State>>) -> Option<
                         reopen_if_closing(&ui);
                         reload(&ui, &st_cb);
                     } else {
-                        st_cb.lock().unwrap().skip_next_show_reset = true;
+                        lock_state(&st_cb).skip_next_show_reset = true;
                         show_panel(&ui, &st_cb);
                     }
                 }
@@ -3438,7 +3623,7 @@ fn emoji_data() -> &'static EmojiData {
 fn fill_emoji(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let EmojiData { entries, cats } = emoji_data();
     let (cat, keyword, lang, extended, skin) = {
-        let s = st.lock().unwrap();
+        let s = lock_state(&st);
         (
             s.emoji_cat,
             s.emoji_keyword.to_lowercase(),
@@ -3515,17 +3700,26 @@ fn choose_save_path(
 }
 
 fn export_json(ui: &AppWindow, st: &Arc<Mutex<State>>) {
-    let (items, root) = {
-        let s = st.lock().unwrap();
-        let repo = s.repo.lock().unwrap();
-        let list = repo
-            .list(&ListQuery {
-                limit: 100000,
-                ..Default::default()
-            })
-            .map(|r| r.items)
-            .unwrap_or_default();
-        (list, s.paths.root.clone())
+    // 查询失败不能静默变成“导出空数组”：先拿到 Result，失败提示并返回，
+    // 不弹保存框、不写文件，也不报成功。
+    let loaded: Result<(Vec<ClipItem>, std::path::PathBuf), String> = {
+        let s = lock_state(&st);
+        let repo = lock_repo(&s.repo);
+        repo.list(&ListQuery {
+            limit: 100000,
+            ..Default::default()
+        })
+        .map(|r| (r.items, s.paths.root.clone()))
+        .map_err(|e| e.to_string())
+    };
+    let (items, root) = match loaded {
+        Ok(v) => v,
+        Err(e) => {
+            crate::logging::error(&format!("export list: {e}"));
+            let lang = { lock_state(&st).settings.language.clone() };
+            show_toast(ui, &crate::i18n::export_err(&lang, &e));
+            return;
+        }
     };
     let arr: Vec<serde_json::Value> = items
         .iter()
@@ -3550,19 +3744,26 @@ fn export_json(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     ) else {
         return;
     };
-    match std::fs::write(
-        &file,
-        serde_json::to_string_pretty(&arr).unwrap_or_default(),
-    ) {
+    // 序列化失败同样不能写空文件报成功。
+    let json = match serde_json::to_string_pretty(&arr) {
+        Ok(s) => s,
+        Err(e) => {
+            crate::logging::error(&format!("export serialize: {e}"));
+            let lang = { lock_state(&st).settings.language.clone() };
+            show_toast(ui, &crate::i18n::export_err(&lang, &e.to_string()));
+            return;
+        }
+    };
+    match std::fs::write(&file, json) {
         Ok(_) => {
-            let lang = { st.lock().unwrap().settings.language.clone() };
+            let lang = { lock_state(&st).settings.language.clone() };
             show_toast(
                 ui,
                 &crate::i18n::export_ok(&lang, &file.display().to_string()),
             );
         }
         Err(e) => {
-            let lang = { st.lock().unwrap().settings.language.clone() };
+            let lang = { lock_state(&st).settings.language.clone() };
             show_toast(ui, &crate::i18n::export_err(&lang, &e.to_string()));
         }
     }
@@ -3629,7 +3830,7 @@ fn normalize_hotkey_text(text: &str) -> Option<String> {
 
 fn export_diagnostics(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let (root, lang) = {
-        let s = st.lock().unwrap();
+        let s = lock_state(&st);
         (s.paths.root.clone(), s.settings.language.clone())
     };
     let default_file = root.join(format!(
@@ -3730,7 +3931,7 @@ fn check_latest_release() -> Result<Option<(String, String)>, String> {
 }
 
 fn ensure_selected_visible(ui: &AppWindow, st: &Arc<Mutex<State>>, id: i64) {
-    let geom = { st.lock().unwrap().item_geom.get(&id).copied() };
+    let geom = { lock_state(&st).item_geom.get(&id).copied() };
     let (Some((y, h)), vh) = (geom, ui.get_main_viewport_height()) else {
         return;
     };
@@ -3782,18 +3983,18 @@ fn handle_key(ui: &AppWindow, st: &Arc<Mutex<State>>, key: &str) {
                 ui.set_detail_visible(false);
                 return;
             }
-            let page = { st.lock().unwrap().page };
+            let page = { lock_state(&st).page };
             if page != PAGE_MAIN {
                 close_settings_or_page(ui, st);
                 return;
             }
             let has_selection = {
-                let s = st.lock().unwrap();
+                let s = lock_state(&st);
                 s.selected_id > 0 || !s.multi.is_empty()
             };
             if has_selection {
                 {
-                    let mut s = st.lock().unwrap();
+                    let mut s = lock_state(&st);
                     s.selected_id = -1;
                     s.multi.clear();
                 }
@@ -3804,12 +4005,12 @@ fn handle_key(ui: &AppWindow, st: &Arc<Mutex<State>>, key: &str) {
             dismiss_panel(ui, st);
         }
         "tab" | "right" | "left" | "shift-tab" => {
-            let page = { st.lock().unwrap().page };
+            let page = { lock_state(&st).page };
             if page == PAGE_EMOJI && (key == "tab" || key == "shift-tab") {
                 let len = emoji_data().cats.len();
                 if len > 0 {
                     let next = {
-                        let mut s = st.lock().unwrap();
+                        let mut s = lock_state(&st);
                         let delta: isize = if key == "shift-tab" { -1 } else { 1 };
                         let n = ((s.emoji_cat as isize + delta).rem_euclid(len as isize)) as usize;
                         s.emoji_cat = n;
@@ -3828,7 +4029,7 @@ fn handle_key(ui: &AppWindow, st: &Arc<Mutex<State>>, key: &str) {
             } else {
                 1
             };
-            let mut s = st.lock().unwrap();
+            let mut s = lock_state(&st);
             let next = ((s.filter as i32 + delta).rem_euclid(7)) as usize;
             s.filter = next;
             drop(s);
@@ -3836,11 +4037,11 @@ fn handle_key(ui: &AppWindow, st: &Arc<Mutex<State>>, key: &str) {
             reload(ui, st);
         }
         "up" | "down" => {
-            let page = { st.lock().unwrap().page };
+            let page = { lock_state(&st).page };
             if page != PAGE_MAIN {
                 return;
             }
-            let mut s = st.lock().unwrap();
+            let mut s = lock_state(&st);
             if s.items.is_empty() {
                 return;
             }
@@ -3868,22 +4069,22 @@ fn handle_key(ui: &AppWindow, st: &Arc<Mutex<State>>, key: &str) {
             ensure_selected_visible(ui, st, id);
         }
         "enter" => {
-            let page = { st.lock().unwrap().page };
+            let page = { lock_state(&st).page };
             if page != PAGE_MAIN {
                 return;
             }
-            let id = { st.lock().unwrap().selected_id };
+            let id = { lock_state(&st).selected_id };
             if id > 0 {
                 paste_item(ui, st, id);
             }
         }
         "space" => {
-            let page = { st.lock().unwrap().page };
+            let page = { lock_state(&st).page };
             if page != PAGE_MAIN || !ui.get_search_text().is_empty() {
                 return;
             }
             let (id, kind) = {
-                let s = st.lock().unwrap();
+                let s = lock_state(&st);
                 let it = s.items.iter().find(|i| i.id == s.selected_id);
                 (
                     s.selected_id,
@@ -3895,18 +4096,18 @@ fn handle_key(ui: &AppWindow, st: &Arc<Mutex<State>>, key: &str) {
             }
             if ui.get_detail_visible() {
                 ui.set_detail_visible(false);
-                st.lock().unwrap().last_space_at = None;
+                lock_state(&st).last_space_at = None;
                 return;
             }
             let has_primary = matches!(kind.as_str(), "image" | "file" | "link");
             if !has_primary {
-                st.lock().unwrap().last_space_at = None;
+                lock_state(&st).last_space_at = None;
                 details_for(ui, st, id);
                 return;
             }
             let now = Instant::now();
             let is_double = {
-                let mut s = st.lock().unwrap();
+                let mut s = lock_state(&st);
                 let d = s
                     .last_space_at
                     .map(|t| now.duration_since(t) < Duration::from_millis(200))
@@ -3916,7 +4117,7 @@ fn handle_key(ui: &AppWindow, st: &Arc<Mutex<State>>, key: &str) {
             };
             if is_double {
                 {
-                    let mut s = st.lock().unwrap();
+                    let mut s = lock_state(&st);
                     s.space_token = s.space_token.wrapping_add(1);
                 }
                 match kind.as_str() {
@@ -3927,7 +4128,7 @@ fn handle_key(ui: &AppWindow, st: &Arc<Mutex<State>>, key: &str) {
                 }
             } else {
                 let token = {
-                    let mut s = st.lock().unwrap();
+                    let mut s = lock_state(&st);
                     s.space_token = s.space_token.wrapping_add(1);
                     s.space_token
                 };
@@ -3938,7 +4139,7 @@ fn handle_key(ui: &AppWindow, st: &Arc<Mutex<State>>, key: &str) {
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(ui) = weak.upgrade() {
                             let ok = {
-                                let mut s = stc.lock().unwrap();
+                                let mut s = lock_state(&stc);
                                 if s.space_token == token
                                     && s.selected_id == id
                                     && s.page == PAGE_MAIN
@@ -3959,12 +4160,12 @@ fn handle_key(ui: &AppWindow, st: &Arc<Mutex<State>>, key: &str) {
             }
         }
         "delete" => {
-            let page = { st.lock().unwrap().page };
+            let page = { lock_state(&st).page };
             if page != PAGE_MAIN {
                 return;
             }
             let ids: Vec<i64> = {
-                let s = st.lock().unwrap();
+                let s = lock_state(&st);
                 if s.multi.len() > 1 {
                     s.multi.clone()
                 } else if s.selected_id > 0 {
@@ -3982,7 +4183,7 @@ fn handle_key(ui: &AppWindow, st: &Arc<Mutex<State>>, key: &str) {
 }
 fn close_settings_or_page(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let kw = {
-        let mut s = st.lock().unwrap();
+        let mut s = lock_state(&st);
         s.page = PAGE_MAIN;
         s.keyword.clone()
     };
@@ -3995,7 +4196,7 @@ fn close_settings_or_page(ui: &AppWindow, st: &Arc<Mutex<State>>) {
 fn commit_setting_number(ui: &AppWindow, st: &Arc<Mutex<State>>, which: i32, text: SharedString) {
     let parsed = text.trim().parse::<i64>().ok().map(|v| v.clamp(0, 100000));
     let cur = {
-        let s = st.lock().unwrap();
+        let s = lock_state(&st);
         if which == 0 {
             s.settings.max_items
         } else {
@@ -4025,13 +4226,17 @@ fn commit_setting_number(ui: &AppWindow, st: &Arc<Mutex<State>>, which: i32, tex
         ui.set_setting_max_days(n as i32);
     }
     save_settings_from_ui(ui, st);
-    let s = st.lock().unwrap();
-    fill_settings_ui(ui, &s.settings, &s.paths);
+    // 锁内只 clone 设置/路径，放锁后再写 UI（避免 setter panic 毒化 State）。
+    let (settings, paths) = {
+        let s = lock_state(&st);
+        (s.settings.clone(), s.paths.clone())
+    };
+    fill_settings_ui(ui, &settings, &paths);
 }
 
 fn save_settings_from_ui(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let old = {
-        let s = st.lock().unwrap();
+        let s = lock_state(&st);
         (
             s.settings.max_items,
             s.settings.max_days,
@@ -4058,7 +4263,7 @@ fn save_settings_from_ui(ui: &AppWindow, st: &Arc<Mutex<State>>) {
     let f_reset = ui.get_f_reset_filter();
     let f_clear = ui.get_f_clear_search();
     let (path, changed_hotkeys) = {
-        let mut s = st.lock().unwrap();
+        let mut s = lock_state(&st);
         let prev_tabs = s.settings.tab_hotkeys_enabled;
         s.settings.theme = if dark { "dark".into() } else { "light".into() };
         s.settings.max_items = max_items;
@@ -4097,11 +4302,13 @@ fn save_settings_from_ui(ui: &AppWindow, st: &Arc<Mutex<State>>) {
         s.settings.auto_start = f_auto;
         (s.paths.settings.clone(), prev_tabs != tab_hotkeys)
     };
+    let mut save_failed = false;
     {
-        let s = st.lock().unwrap();
+        let s = lock_state(&st);
         if let Err(e) = s.settings.save(&path) {
             crate::logging::error(&format!("save settings: {e}"));
             eprintln!("save settings: {e}");
+            save_failed = true;
         }
     }
     apply_theme(ui, dark);
@@ -4128,19 +4335,23 @@ fn save_settings_from_ui(ui: &AppWindow, st: &Arc<Mutex<State>>) {
         apply_auto_start(f_auto);
     }
     if old.0 != max_items || old.1 != max_days {
-        let s = st.lock().unwrap();
-        let repo = s.repo.lock().unwrap();
+        let s = lock_state(&st);
+        let repo = lock_repo(&s.repo);
         if let Err(e) = repo.prune(max_items, max_days) {
             eprintln!("prune: {e}");
         }
     }
     if changed_hotkeys {
-        st.lock().unwrap().hotkeys = None; // 先释放旧注册，才能重注册相同主热键
+        lock_state(&st).hotkeys = None; // 先释放旧注册，才能重注册相同主热键
         let weak = ui.as_weak();
         let svc = register_hotkeys(weak, st);
-        st.lock().unwrap().hotkeys = svc;
+        lock_state(&st).hotkeys = svc;
     }
-    toast(ui, st, "已保存");
+    if save_failed {
+        toast(ui, st, "保存设置失败");
+    } else {
+        toast(ui, st, "已保存");
+    }
 }
 
 // ===== Hover Echo: raw pointer-trail driven FilterTab echo =====
@@ -4643,7 +4854,7 @@ pub fn run() -> anyhow::Result<()> {
             ui.set_window_active(active);
             ui.global::<Palette>().set_window_active(active);
             let gen = {
-                let mut s = state.lock().unwrap();
+                let mut s = lock_state(&state);
                 s.activation_gen = s.activation_gen.wrapping_add(1);
                 s.activation_gen
             };
@@ -4660,7 +4871,7 @@ pub fn run() -> anyhow::Result<()> {
             slint::Timer::single_shot(Duration::from_millis(140), move || {
                 let Some(ui) = weak.upgrade() else { return };
                 let hide = {
-                    let s = st.lock().unwrap();
+                    let s = lock_state(&st);
                     s.activation_gen == gen && !s.topmost
                 };
                 if hide
@@ -4685,7 +4896,7 @@ pub fn run() -> anyhow::Result<()> {
             if let Some(ui) = weak.upgrade() {
                 hover_trail_cancel(&ui);
                 let page = {
-                    let mut s = st.lock().unwrap();
+                    let mut s = lock_state(&st);
                     if s.page == PAGE_EMOJI {
                         s.emoji_keyword = text.to_string();
                     } else {
@@ -4707,7 +4918,7 @@ pub fn run() -> anyhow::Result<()> {
         ui.on_clear_search(move || {
             if let Some(ui) = weak.upgrade() {
                 let page = {
-                    let mut s = st.lock().unwrap();
+                    let mut s = lock_state(&st);
                     let p = s.page;
                     if p == PAGE_EMOJI {
                         s.emoji_keyword.clear();
@@ -4733,7 +4944,7 @@ pub fn run() -> anyhow::Result<()> {
             if let Some(ui) = weak.upgrade() {
                 hover_trail_cancel(&ui);
                 let kw = {
-                    let mut s = st.lock().unwrap();
+                    let mut s = lock_state(&st);
                     s.filter = idx.clamp(0, 6) as usize;
                     s.page = PAGE_MAIN;
                     s.keyword.clone()
@@ -4752,7 +4963,7 @@ pub fn run() -> anyhow::Result<()> {
             if let Some(ui) = weak.upgrade() {
                 hover_trail_cancel(&ui);
                 let (enabled, kw) = {
-                    let mut s = st.lock().unwrap();
+                    let mut s = lock_state(&st);
                     s.page = PAGE_EMOJI;
                     (s.settings.emoji_enabled, s.emoji_keyword.clone())
                 };
@@ -4771,7 +4982,7 @@ pub fn run() -> anyhow::Result<()> {
         ui.on_emoji_skin_clicked(move |idx| {
             if let Some(ui) = weak.upgrade() {
                 if (0..=5).contains(&idx) {
-                    st.lock().unwrap().emoji_skin = idx as usize;
+                    lock_state(&st).emoji_skin = idx as usize;
                     fill_emoji(&ui, &st);
                 }
             }
@@ -4784,7 +4995,7 @@ pub fn run() -> anyhow::Result<()> {
             if let Some(ui) = weak.upgrade() {
                 let n = emoji_data().cats.len();
                 if idx >= 0 && (idx as usize) < n {
-                    st.lock().unwrap().emoji_cat = idx as usize;
+                    lock_state(&st).emoji_cat = idx as usize;
                     fill_emoji(&ui, &st);
                 }
             }
@@ -4830,17 +5041,33 @@ pub fn run() -> anyhow::Result<()> {
                     toast(&ui, &st, "不支持的快捷键");
                     return;
                 }
-                {
-                    let mut s = st.lock().unwrap();
+                let saved = {
+                    let mut s = lock_state(&st);
+                    let prev_mods = s.settings.hotkey_modifiers.clone();
+                    let prev_key = s.settings.hotkey_key.clone();
                     s.settings.hotkey_modifiers = mods.clone();
                     s.settings.hotkey_key = key.clone();
-                    let _ = s.settings.save(&s.paths.settings);
+                    match s.settings.save(&s.paths.settings) {
+                        Ok(()) => Ok(()),
+                        Err(e) => {
+                            // 落盘失败时回滚内存设置，不能只改 UI 报“热键已更新”。
+                            s.settings.hotkey_modifiers = prev_mods;
+                            s.settings.hotkey_key = prev_key;
+                            Err(e)
+                        }
+                    }
+                };
+                if let Err(e) = saved {
+                    eprintln!("save hotkey: {e}");
+                    crate::logging::error(&format!("save hotkey: {e}"));
+                    toast(&ui, &st, "保存热键失败");
+                    return;
                 }
                 ui.set_setting_hotkey(display_hotkey(&mods, &key).into());
                 ui.set_recording_hotkey(false);
-                st.lock().unwrap().hotkeys = None; // 先释放旧注册，避免重注册同 id 失败
+                lock_state(&st).hotkeys = None; // 先释放旧注册，避免重注册同 id 失败
                 let svc = register_hotkeys(ui.as_weak(), &st);
-                st.lock().unwrap().hotkeys = svc;
+                lock_state(&st).hotkeys = svc;
                 toast(&ui, &st, "热键已更新");
             }
         });
@@ -4880,7 +5107,7 @@ pub fn run() -> anyhow::Result<()> {
         ui.on_item_ctrl_clicked(move |id| {
             if let Some(ui) = weak.upgrade() {
                 let id = id as i64;
-                let mut s = st.lock().unwrap();
+                let mut s = lock_state(&st);
                 let sid = s.selected_id;
                 if s.multi.is_empty() && sid > 0 && sid != id {
                     s.multi.push(sid);
@@ -4917,7 +5144,7 @@ pub fn run() -> anyhow::Result<()> {
         let st = st.clone();
         ui.on_ctx_action(move |action| {
             if let Some(ui) = weak.upgrade() {
-                let id = { st.lock().unwrap().context_id };
+                let id = { lock_state(&st).context_id };
                 match action.as_str() {
                     "close" => {
                         ui.set_ctx_visible(false);
@@ -4942,7 +5169,7 @@ pub fn run() -> anyhow::Result<()> {
                     }
                     "note" => {
                         if let Some(it) = current_item(&st, id) {
-                            st.lock().unwrap().note_id = id;
+                            lock_state(&st).note_id = id;
                             ui.set_note_id(id as i32);
                             ui.set_note_text(it.note.clone().into());
                             ui.set_ctx_visible(false);
@@ -4972,7 +5199,7 @@ pub fn run() -> anyhow::Result<()> {
                     }
                     "delete" => {
                         let ids = {
-                            let s = st.lock().unwrap();
+                            let s = lock_state(&st);
                             if s.multi.len() > 1 {
                                 s.multi.clone()
                             } else {
@@ -4995,7 +5222,7 @@ pub fn run() -> anyhow::Result<()> {
         ui.on_confirm_ok(move || {
             if let Some(ui) = weak.upgrade() {
                 let (action, ids) = {
-                    let mut s = st.lock().unwrap();
+                    let mut s = lock_state(&st);
                     let a = s.pending_action.clone();
                     let ids = std::mem::take(&mut s.pending_delete);
                     s.pending_action.clear();
@@ -5005,21 +5232,27 @@ pub fn run() -> anyhow::Result<()> {
                 match action.as_str() {
                     "delete" => do_delete_ids(&ui, &st, &ids),
                     "clear-history" => {
-                        {
-                            let s = st.lock().unwrap();
-                            let repo = s.repo.lock().unwrap();
-                            let _ = repo.clear_non_kept();
+                        let cleared = {
+                            let s = lock_state(&st);
+                            let repo = lock_repo(&s.repo);
+                            repo.clear_non_kept()
+                        };
+                        if let Err(e) = cleared {
+                            // 清库失败时不能清空内存/缩略图缓存，也不能 toast“已清空”。
+                            crate::logging::error(&format!("clear_non_kept: {e}"));
+                            toast(&ui, &st, "清空失败");
+                        } else {
+                            {
+                                let mut s = lock_state(&st);
+                                s.selected_id = -1;
+                                s.item_index.clear();
+                                s.thumb_failed.clear();
+                                s.multi.clear();
+                            }
+                            clear_thumb_cache();
+                            reload(&ui, &st);
+                            toast(&ui, &st, "已清空");
                         }
-                        {
-                            let mut s = st.lock().unwrap();
-                            s.selected_id = -1;
-                            s.item_index.clear();
-                            s.thumb_failed.clear();
-                            s.multi.clear();
-                        }
-                        clear_thumb_cache();
-                        reload(&ui, &st);
-                        toast(&ui, &st, "已清空");
                     }
                     _ => {}
                 }
@@ -5033,7 +5266,7 @@ pub fn run() -> anyhow::Result<()> {
         ui.on_confirm_cancel(move || {
             if let Some(ui) = weak.upgrade() {
                 ui.set_confirm_visible(false);
-                let mut s = st.lock().unwrap();
+                let mut s = lock_state(&st);
                 s.pending_action.clear();
                 s.pending_delete.clear();
                 drop(s);
@@ -5046,14 +5279,19 @@ pub fn run() -> anyhow::Result<()> {
         let st = st.clone();
         ui.on_note_save(move || {
             if let Some(ui) = weak.upgrade() {
-                let id = { st.lock().unwrap().note_id };
+                let id = { lock_state(&st).note_id };
                 let text = ui.get_note_text().trim().to_string();
-                {
-                    let s = st.lock().unwrap();
-                    let repo = s.repo.lock().unwrap();
-                    if let Err(e) = repo.set_note(id, &text) {
-                        eprintln!("note {id}: {e}");
-                    }
+                let saved = {
+                    let s = lock_state(&st);
+                    let repo = lock_repo(&s.repo);
+                    repo.set_note(id, &text)
+                };
+                if let Err(e) = saved {
+                    // 写库失败：保留编辑框和输入内容，不报成功，不 reload。
+                    eprintln!("note {id}: {e}");
+                    crate::logging::error(&format!("note {id}: {e}"));
+                    toast(&ui, &st, "保存备注失败");
+                    return;
                 }
                 ui.set_note_visible(false);
                 reload(&ui, &st);
@@ -5083,7 +5321,7 @@ pub fn run() -> anyhow::Result<()> {
                     return;
                 };
                 {
-                    let mut s = st.lock().unwrap();
+                    let mut s = lock_state(&st);
                     if s.drag_start.is_some() {
                         return;
                     }
@@ -5100,7 +5338,7 @@ pub fn run() -> anyhow::Result<()> {
                         let (cx, cy) = platform::get_cursor_pos();
                         platform::move_window(hwnd, org.0 + (cx - cur.0), org.1 + (cy - cur.1));
                     }
-                    let mut s = st2.lock().unwrap();
+                    let mut s = lock_state(&st2);
                     s.drag_start = None;
                     if s.settings.window_position == "remember" {
                         s.last_window_pos = platform::window_origin(hwnd);
@@ -5115,7 +5353,7 @@ pub fn run() -> anyhow::Result<()> {
         ui.on_window_drag_end(move || {
             if weak.upgrade().is_some() {
                 let hwnd = platform::our_window();
-                let mut s = st.lock().unwrap();
+                let mut s = lock_state(&st);
                 s.drag_start = None;
                 if s.settings.window_position == "remember" {
                     s.last_window_pos = platform::window_origin(hwnd);
@@ -5129,7 +5367,7 @@ pub fn run() -> anyhow::Result<()> {
         ui.on_item_clicked(move |id| {
             if let Some(ui) = weak.upgrade() {
                 let single = {
-                    let mut s = st.lock().unwrap();
+                    let mut s = lock_state(&st);
                     s.selected_id = id as i64;
                     s.multi.clear();
                     s.settings.paste_trigger == "single"
@@ -5147,7 +5385,7 @@ pub fn run() -> anyhow::Result<()> {
         ui.on_item_double_clicked(move |id| {
             if let Some(ui) = weak.upgrade() {
                 {
-                    let mut s = st.lock().unwrap();
+                    let mut s = lock_state(&st);
                     s.selected_id = id as i64;
                     s.multi.clear();
                     if s.settings.paste_trigger == "single" {
@@ -5193,13 +5431,13 @@ pub fn run() -> anyhow::Result<()> {
         ui.on_save_image(move |id| {
             if let Some(ui) = weak.upgrade() {
                 let res = {
-                    let s = st.lock().unwrap();
-                    let repo = s.repo.lock().unwrap();
+                    let s = lock_state(&st);
+                    let repo = lock_repo(&s.repo);
                     repo.get_content(id as i64)
                 };
                 if let Ok((_, data)) = res {
                     let dir = dirs::picture_dir().unwrap_or_else(|| {
-                        let s = st.lock().unwrap();
+                        let s = lock_state(&st);
                         s.paths.root.clone()
                     });
                     let name = format!(
@@ -5216,7 +5454,7 @@ pub fn run() -> anyhow::Result<()> {
                     ) else {
                         return;
                     };
-                    let lang = { st.lock().unwrap().settings.language.clone() };
+                    let lang = { lock_state(&st).settings.language.clone() };
                     match std::fs::write(&fp, &data) {
                         Ok(_) => show_toast(
                             &ui,
@@ -5236,8 +5474,8 @@ pub fn run() -> anyhow::Result<()> {
         ui.on_open_link(move |id| {
             if let Some(ui) = weak.upgrade() {
                 let res = {
-                    let s = st.lock().unwrap();
-                    let repo = s.repo.lock().unwrap();
+                    let s = lock_state(&st);
+                    let repo = lock_repo(&s.repo);
                     repo.get_content(id as i64)
                 };
                 if let Ok((_, data)) = res {
@@ -5254,8 +5492,8 @@ pub fn run() -> anyhow::Result<()> {
         ui.on_reveal_file(move |id| {
             if let Some(ui) = weak.upgrade() {
                 let res = {
-                    let s = st.lock().unwrap();
-                    let repo = s.repo.lock().unwrap();
+                    let s = lock_state(&st);
+                    let repo = lock_repo(&s.repo);
                     repo.get_content(id as i64)
                 };
                 if let Ok((_, data)) = res {
@@ -5276,7 +5514,7 @@ pub fn run() -> anyhow::Result<()> {
         ui.on_toggle_topmost(move || {
             if let Some(ui) = weak.upgrade() {
                 let v = {
-                    let mut s = st.lock().unwrap();
+                    let mut s = lock_state(&st);
                     s.topmost = !s.topmost;
                     s.topmost
                 };
@@ -5291,10 +5529,13 @@ pub fn run() -> anyhow::Result<()> {
         ui.on_open_settings(move || {
             if let Some(ui) = weak.upgrade() {
                 hover_trail_cancel(&ui);
-                let s = st.lock().unwrap();
-                fill_settings_ui(&ui, &s.settings, &s.paths);
-                drop(s);
-                st.lock().unwrap().page = PAGE_SETTINGS;
+                // 锁内只 clone 设置/路径，放锁后再写 UI（避免 setter panic 毒化 State）。
+                let (settings, paths) = {
+                    let s = lock_state(&st);
+                    (s.settings.clone(), s.paths.clone())
+                };
+                fill_settings_ui(&ui, &settings, &paths);
+                lock_state(&st).page = PAGE_SETTINGS;
                 ui.set_settings_tab(0);
                 ui.set_page(PAGE_SETTINGS);
                 hover_trail_sync_geometry(&ui);
@@ -5322,7 +5563,7 @@ pub fn run() -> anyhow::Result<()> {
                 if weak.upgrade().is_none() || UPDATE_CHECKING.swap(true, Ordering::SeqCst) {
                     return;
                 }
-                let lang = { st.lock().unwrap().settings.language.clone() };
+                let lang = { lock_state(&st).settings.language.clone() };
                 if let Some(ui) = weak.upgrade() {
                     ui.set_update_checking(true);
                     ui.set_update_status(SharedString::default());
@@ -5381,13 +5622,19 @@ pub fn run() -> anyhow::Result<()> {
         ui.on_toggle_theme(move || {
             if let Some(ui) = weak.upgrade() {
                 let v = ui.get_setting_dark();
-                let mut s = st.lock().unwrap();
-                s.settings.theme = if v { "dark".into() } else { "light".into() };
-                let _ = s.settings.save(&s.paths.settings);
-                drop(s);
+                let save_error = {
+                    let mut s = lock_state(&st);
+                    s.settings.theme = if v { "dark".into() } else { "light".into() };
+                    s.settings.save(&s.paths.settings).err()
+                };
                 apply_theme(&ui, v);
-                let mica = st.lock().unwrap().settings.mica_enabled;
+                let mica = lock_state(&st).settings.mica_enabled;
                 let _ = apply_mica_visual(&ui, mica);
+                if let Some(e) = save_error {
+                    crate::logging::error(&format!("save theme: {e}"));
+                    eprintln!("save theme: {e}");
+                    toast(&ui, &st, "保存主题失败");
+                }
             }
         });
     }
@@ -5397,8 +5644,12 @@ pub fn run() -> anyhow::Result<()> {
         ui.on_settings_save(move || {
             if let Some(ui) = weak.upgrade() {
                 save_settings_from_ui(&ui, &st);
-                let s = st.lock().unwrap();
-                fill_settings_ui(&ui, &s.settings, &s.paths);
+                // 锁内只 clone 设置/路径，放锁后再写 UI（避免 setter panic 毒化 State）。
+                let (settings, paths) = {
+                    let s = lock_state(&st);
+                    (s.settings.clone(), s.paths.clone())
+                };
+                fill_settings_ui(&ui, &settings, &paths);
             }
         });
     }
@@ -5417,11 +5668,11 @@ pub fn run() -> anyhow::Result<()> {
         ui.on_clear_history(move || {
             if let Some(ui) = weak.upgrade() {
                 {
-                    let mut s = st.lock().unwrap();
+                    let mut s = lock_state(&st);
                     s.pending_action = "clear-history".into();
                     s.pending_delete.clear();
                 }
-                let lang = { st.lock().unwrap().settings.language.clone() };
+                let lang = { lock_state(&st).settings.language.clone() };
                 ui.set_confirm_message(
                     crate::i18n::tr(&lang, "确定要清空所有非收藏的历史记录吗？此操作无法恢复。")
                         .into(),
@@ -5466,10 +5717,13 @@ pub fn run() -> anyhow::Result<()> {
                 if !ui.window().is_visible() {
                     show_panel(&ui, &st2);
                 }
-                let s = st2.lock().unwrap();
-                fill_settings_ui(&ui, &s.settings, &s.paths);
-                drop(s);
-                st2.lock().unwrap().page = PAGE_SETTINGS;
+                // 锁内只 clone 设置/路径，放锁后再写 UI（避免 setter panic 毒化 State）。
+                let (settings, paths) = {
+                    let s = lock_state(&st2);
+                    (s.settings.clone(), s.paths.clone())
+                };
+                fill_settings_ui(&ui, &settings, &paths);
+                lock_state(&st2).page = PAGE_SETTINGS;
                 ui.set_page(PAGE_SETTINGS);
             }
         });
@@ -5496,7 +5750,7 @@ pub fn run() -> anyhow::Result<()> {
 
     // ---------- hotkeys ----------
     let hk = register_hotkeys(ui.as_weak(), &st);
-    st.lock().unwrap().hotkeys = hk;
+    lock_state(&st).hotkeys = hk;
     crate::logging::info(if dev_mode() {
         "hotkeys_skipped (dev_mode)"
     } else {
@@ -5514,11 +5768,11 @@ pub fn run() -> anyhow::Result<()> {
             }
             if let Some(cap) = clipboard::capture() {
                 let repo = {
-                    let s = st_w.lock().unwrap();
+                    let s = lock_state(&st_w);
                     s.repo.clone()
                 };
                 let saved = {
-                    let repo = repo.lock().unwrap();
+                    let repo = lock_repo(&repo);
                     repo.save_capture(
                         &cap.kind,
                         cap.content,
@@ -5530,7 +5784,7 @@ pub fn run() -> anyhow::Result<()> {
                 };
                 if saved.is_ok() {
                     let visible = {
-                        let mut s = st_w.lock().unwrap();
+                        let mut s = lock_state(&st_w);
                         s.snapshot = None;
                         WINDOW_VISIBLE.load(Ordering::SeqCst) && s.page == PAGE_MAIN
                     };
@@ -5573,7 +5827,7 @@ pub fn run() -> anyhow::Result<()> {
             let state = st.clone();
             slint::Timer::single_shot(Duration::from_millis(40), move || {
                 let Some(ui) = weak.upgrade() else { return };
-                if state.lock().unwrap().enter_done || ui.window().is_visible() {
+                if lock_state(&state).enter_done || ui.window().is_visible() {
                     return;
                 }
                 // Wait until winit has created and titled its main window.
@@ -6957,5 +7211,159 @@ mod tests {
         assert!(!sm.has_work());
         assert_eq!(sm.current, 120.0);
         assert_eq!(sm.target, 120.0);
+    }
+
+    /// 异常兜底：缓冲区长度与 w*h*4 不符、或尺寸乘法溢出时不得 panic（返回空图）。
+    #[test]
+    fn image_from_rgba_rejects_bad_buffer_and_overflow() {
+        // 2×2 RGBA 需要 16 字节；给 15 字节不应 panic。
+        let bad = image_from_rgba(2, 2, &[255u8; 15]);
+        assert_eq!((bad.size().width, bad.size().height), (0, 0));
+        // 尺寸乘积溢出（u32::MAX^2）不得进入 SharedPixelBuffer。
+        let overflow = image_from_rgba(u32::MAX, u32::MAX, &[]);
+        assert_eq!((overflow.size().width, overflow.size().height), (0, 0));
+        // 0 尺寸也返回空图。
+        let zero = image_from_rgba(0, 0, &[]);
+        assert_eq!((zero.size().width, zero.size().height), (0, 0));
+        // 正常输入仍工作。
+        let ok = image_from_rgba(2, 2, &[255u8; 16]);
+        assert_eq!((ok.size().width, ok.size().height), (2, 2));
+    }
+
+    /// 异常兜底：group_kinds 与 views 长度不一致时（原 debug_assert）应退回单条分组，不越界。
+    #[test]
+    fn build_groups_tolerates_kind_length_mismatch() {
+        let items = vec![test_kind_item(1, "text"), test_kind_item(2, "text")];
+        let views = view_for_test(&items, &["text", "text"], &HashSet::new());
+        let groups = super::build_groups(&views, &["text"], false, None);
+        let total: usize = groups.iter().map(|g| g.items.row_count()).sum();
+        assert_eq!(total, views.len(), "长度不一致也要保住全部条目");
+        assert!(groups.iter().all(|g| g.kind.as_str() == "single"));
+    }
+
+    /// 异常兜底：窗口区间检查必须在 release 也生效（替换原 debug_assert）。
+    #[test]
+    fn group_range_bounds_reject_inverted_and_out_of_bounds() {
+        assert!(super::group_range_in_bounds(0, 0, 0));
+        assert!(super::group_range_in_bounds(1, 3, 3));
+        assert!(
+            !super::group_range_in_bounds(3, 1, 3),
+            "start > end 不可切片"
+        );
+        assert!(
+            !super::group_range_in_bounds(0, 4, 3),
+            "end 超出 groups.len()"
+        );
+        assert!(!super::group_range_in_bounds(0, 1, 0));
+    }
+
+    /// 异常兜底：Mutex 被毒化后仍能取回内部值继续运行，且只记录首次中毒。
+    #[test]
+    fn lock_recover_survives_poisoned_mutex() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let mutex = std::sync::Arc::new(std::sync::Mutex::new(7u32));
+        let mutex2 = mutex.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = mutex2.lock().unwrap();
+            panic!("intentional poison for lock_recover test");
+        })
+        .join();
+        assert!(mutex.is_poisoned());
+        let logged = AtomicBool::new(false);
+        assert_eq!(*super::lock_recover(&*mutex, "test", &logged), 7);
+        assert!(logged.load(Ordering::SeqCst));
+        assert!(!mutex.is_poisoned(), "恢复后必须清除 poison 标志");
+        // 第二次取锁仍可用，且不会再次进入恢复分支。
+        assert_eq!(*super::lock_recover(&*mutex, "test", &logged), 7);
+    }
+
+    /// 异常兜底：State 锁被毒化后恢复时，作废在飞查询并重建派生索引，不能把状态当正常继续用。
+    #[test]
+    fn poisoned_state_lock_recovers_consistent_state() {
+        use super::{lock_state, State};
+        let dir = std::env::temp_dir().join(format!("arpeggio-app-poison-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let paths = crate::config::Paths::from_root(dir.clone());
+        let repo = Repo::open(&paths.db, &paths.images, Cipher::new(&[9u8; 32]).unwrap()).unwrap();
+        let (tx, _rx) = std::sync::mpsc::sync_channel(2);
+        let state = State {
+            paths,
+            settings: crate::config::Settings::default(),
+            repo: std::sync::Arc::new(std::sync::Mutex::new(repo)),
+            items: vec![test_item(11, false), test_item(22, false)],
+            total: 2,
+            selected_id: 22,
+            filter: 0,
+            keyword: String::new(),
+            emoji_keyword: String::new(),
+            page: PAGE_MAIN,
+            topmost: false,
+            prev_hwnd: 0,
+            hotkeys: None,
+            thumb_pending: std::iter::once(11).collect(),
+            thumb_failed: HashSet::new(),
+            thumb_tx: tx,
+            item_index: HashMap::new(), // 故意留空：恢复必须按 items 重建
+            emoji_cat: 0,
+            emoji_skin: 0,
+            list_page: 1,
+            reload_gen: 5,
+            reload_in_flight: true,
+            reload_pending: true,
+            multi: vec![22],
+            context_id: -1,
+            note_id: -1,
+            pending_action: String::new(),
+            pending_delete: Vec::new(),
+            drag_start: None,
+            last_window_pos: None,
+            last_space_at: None,
+            space_token: 0,
+            snapshot: Some((
+                ListQueryKey {
+                    gen: 5,
+                    filter: 0,
+                    keyword: String::new(),
+                },
+                std::time::Instant::now(),
+            )),
+            activation_gen: 0,
+            transfer: 0,
+            detail_request: 0,
+            skip_next_show_reset: false,
+            item_geom: HashMap::from([(11, (0.0, 52.0))]),
+            enter_anim: false,
+            enter_done: true,
+        };
+        let st = std::sync::Arc::new(std::sync::Mutex::new(state));
+        let st2 = st.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = st2.lock().unwrap();
+            panic!("intentional State poison for test");
+        })
+        .join();
+        assert!(st.is_poisoned());
+        let s = lock_state(&st);
+        assert_eq!(s.reload_gen, 6, "毒化恢复要推进 generation 使旧查询失效");
+        assert!(s.snapshot.is_none(), "快照必须作废，下次显示重新查询");
+        assert!(
+            !s.reload_in_flight && !s.reload_pending,
+            "在飞/待发闸门复位"
+        );
+        assert!(s.thumb_pending.is_empty(), "缩略图在飞集合清空");
+        assert_eq!(s.item_index.get(&11), Some(&0));
+        assert_eq!(s.item_index.get(&22), Some(&1));
+        assert!(s.item_geom.is_empty(), "几何缓存由下一次 render 重建");
+        drop(s);
+        assert!(!st.is_poisoned(), "State 恢复后必须清除 poison 标志");
+        // 第二次取锁不得再次推进 generation，否则 reload 的结果永远被作废。
+        let s2 = lock_state(&st);
+        assert_eq!(s2.reload_gen, 6, "恢复只能发生一次");
+        assert!(s2.snapshot.is_none());
+        assert_eq!(s2.item_index.get(&11), Some(&0));
+        drop(s2);
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
